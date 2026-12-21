@@ -62,56 +62,63 @@ pub fn parse_header(data: &[u8], off: usize) -> Option<GzHeader> {
 }
 
 use crate::deflate::{Cfg, GzExpect, Member, Outcome};
-use crate::inflate::{apply_patches, Patch};
+use crate::inflate::{apply_patches, merge_patches, Patch};
 use crate::report::{FileReport, Fix, Status};
 use crate::ui;
 
-fn header_candidates(buf: &[u8], off: usize) -> Vec<Vec<Patch>> {
-    let mut out = Vec::new();
-    let span = (buf.len() - off).min(512);
-    let mut tmp = buf[off..off + span.min(buf.len() - off)].to_vec();
-    let test = |t: &[u8]| -> bool {
-        match parse_header(t, 0) {
-            Some(h) => {
-                let body = &t[h.len..];
-                crate::scan::decode_block_at(body, &[], 0, &[], 1 << 20).is_some()
-                    || (t.len() < 512 && body.len() > 2)
-            }
-            None => false,
-        }
-    };
+fn first_block_ok(t: &[u8], off: usize) -> bool {
+    match parse_header(t, off) {
+        Some(h) => crate::scan::decode_block_at(&t[off + h.len..], &[], 0, &[], 1 << 22).is_some(),
+        None => false,
+    }
+}
+
+fn header_variants(buf: &[u8], off: usize) -> (Vec<Patch>, Vec<Vec<Patch>>) {
     let magic = [0x1fu8, 0x8b, 0x08];
     let mut base: Vec<Patch> = Vec::new();
     for i in 0..3 {
-        if tmp.len() > i && tmp[i] != magic[i] && (tmp[i] ^ magic[i]).count_ones() <= 2 {
-            base.push(Patch { byte: off + i, xor: tmp[i] ^ magic[i] });
-            tmp[i] = magic[i];
+        if off + i < buf.len() && buf[off + i] != magic[i] && (buf[off + i] ^ magic[i]).count_ones() <= 2 {
+            base.push(Patch { byte: off + i, xor: buf[off + i] ^ magic[i] });
         }
     }
-    if tmp.len() > 3 && tmp[3] & 0xe0 != 0 {
-        let x = tmp[3] & 0xe0;
-        if x.count_ones() <= 2 {
-            base.push(Patch { byte: off + 3, xor: x });
-            tmp[3] ^= x;
+    if off + 3 < buf.len() && buf[off + 3] & 0xe0 != 0 && (buf[off + 3] & 0xe0).count_ones() <= 2 {
+        base.push(Patch { byte: off + 3, xor: buf[off + 3] & 0xe0 });
+    }
+    let mut t = buf[off..(off + 4096).min(buf.len())].to_vec();
+    let rel: Vec<Patch> = base.iter().map(|p| Patch { byte: p.byte - off, xor: p.xor }).collect();
+    apply_patches(&mut t, &rel);
+    let mut vars: Vec<Vec<Patch>> = Vec::new();
+    for b in 0..5 {
+        let mut v = base.clone();
+        v.push(Patch { byte: off + 3, xor: 1 << b });
+        vars.push(merge_patches(&v));
+    }
+    let hl = parse_header(&t, 0).map(|h| h.len).unwrap_or(10).min(t.len());
+    let mut scan_to = hl.max(10);
+    if t[3] & 0x18 == 0 {
+        let mut q = 10;
+        while q < t.len().min(1024) && t[q] != 0 {
+            q += 1;
         }
+        scan_to = scan_to.max((q + 1).min(t.len()));
     }
-    if !base.is_empty() && test(&tmp) {
-        out.push(base.clone());
-        return out;
-    }
-    let lim = tmp.len().min(300);
-    for i in 0..lim {
+    for i in 4..scan_to.min(1024) {
         for b in 0..8 {
-            tmp[i] ^= 1 << b;
-            if test(&tmp) {
-                let mut ps = base.clone();
-                ps.push(Patch { byte: off + i, xor: 1 << b });
-                out.push(crate::inflate::merge_patches(&ps));
-            }
-            tmp[i] ^= 1 << b;
+            let mut v = base.clone();
+            v.push(Patch { byte: off + i, xor: 1 << b });
+            vars.push(merge_patches(&v));
         }
     }
-    out
+    let vars = vars
+        .into_iter()
+        .filter(|v| {
+            let mut x = buf[off..(off + (1 << 20)).min(buf.len())].to_vec();
+            let r: Vec<Patch> = v.iter().map(|p| Patch { byte: p.byte - off, xor: p.xor }).collect();
+            apply_patches(&mut x, &r);
+            first_block_ok(&x, 0)
+        })
+        .collect();
+    (base, vars)
 }
 
 pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
@@ -127,64 +134,60 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
         }
         member += 1;
         let label = if member > 1 || off > 0 { format!("member {}: ", member) } else { String::new() };
-        let mut hdr = parse_header(&buf, off);
-        let mut quick_fail = false;
-        if let Some(h) = &hdr {
-            let body = &buf[off + h.len..];
-            if crate::scan::decode_block_at(body, &[], 0, &[], 1 << 20).is_none() {
-                let d = crate::inflate::decode(body, 0, &[], &crate::inflate::DecodeOpts { record: false, max_out: 1 << 16 });
-                if let Some(e) = d.err {
-                    if e.bit < 64 {
-                        quick_fail = true;
-                    }
-                }
+        let (hbase, hvars) = header_variants(&buf, off);
+        let mut tries: Vec<(Vec<Patch>, usize)> = vec![(hbase.clone(), cfg.max_flips)];
+        for v in hvars {
+            if v != hbase {
+                tries.push((v, cfg.max_flips.saturating_sub(1)));
             }
         }
-        if hdr.is_none() || quick_fail {
-            let cands = header_candidates(&buf, off);
-            if cands.is_empty() {
-                if hdr.is_none() {
-                    rep.status = Status::Failed;
-                    rep.notes.push(format!("{}gzip header at byte {} is damaged beyond the header search", label, off));
-                    break;
-                }
-            } else {
-                let mut picked = None;
-                for ps in &cands {
-                    let mut t = buf.clone();
-                    apply_patches(&mut t, ps);
-                    if let Some(h) = parse_header(&t, off) {
-                        let body = &t[off + h.len..];
-                        let ex = GzExpect { data: body };
-                        let m = Member::new(body, &ex, Cfg { max_flips: 0, ..cfg.clone() }, &label);
-                        if m.verify(&[]).is_some() {
-                            picked = Some(ps.clone());
-                            break;
-                        }
-                    }
-                }
-                let ps = picked.unwrap_or_else(|| cands[0].clone());
-                for p in &ps {
-                    rep.fixes.push(Fix { byte: p.byte, xor: p.xor, what: format!("{}gzip header", label) });
-                }
-                apply_patches(&mut buf, &ps);
-                hdr = parse_header(&buf, off);
-            }
-        }
-        let h = match hdr {
-            Some(h) => h,
-            None => {
-                rep.status = Status::Failed;
+        let mut chosen: Option<(Vec<Patch>, Outcome, usize)> = None;
+        let mut first_out: Option<Outcome> = None;
+        for (ti, (hp, budget)) in tries.iter().enumerate() {
+            if ti > 0 && ti > 48 {
                 break;
             }
+            let mut t = buf.clone();
+            apply_patches(&mut t, hp);
+            let h = match parse_header(&t, off) {
+                Some(h) => h,
+                None => continue,
+            };
+            if ti > 0 {
+                ui::say(&format!("  {}trying a repaired gzip header", label));
+            }
+            let body = t[off + h.len..].to_vec();
+            let ex = GzExpect { data: &body };
+            let m = Member::new(&body, &ex, Cfg { max_flips: *budget, ..cfg.clone() }, &label);
+            let o = m.solve();
+            match o {
+                Outcome::Clean { .. } | Outcome::Fixed { .. } => {
+                    chosen = Some((hp.clone(), o, h.len));
+                    break;
+                }
+                _ => {
+                    if first_out.is_none() {
+                        first_out = Some(o);
+                    }
+                }
+            }
+        }
+        let (hp, outcome, hlen) = match chosen {
+            Some(x) => x,
+            None => {
+                let o = first_out.unwrap_or(Outcome::Failed { reason: "gzip header damaged".into(), salvage: Vec::new() });
+                (Vec::new(), o, 0)
+            }
         };
+        for p in &hp {
+            rep.fixes.push(Fix { byte: p.byte, xor: p.xor, what: format!("{}gzip header", label) });
+        }
+        apply_patches(&mut buf, &hp);
+        let h = GzHeader { start: off, flags: 0, len: hlen, name_range: None, hcrc_at: None };
         let bstart = off + h.len;
-        let body = buf[bstart..].to_vec();
-        let ex = GzExpect { data: &body };
-        let m = Member::new(&body, &ex, cfg.clone(), &label);
-        match m.solve() {
+        match outcome {
             Outcome::Clean { end_byte, out_len } => {
-                let d = crate::inflate::decode(&body, 0, &[], &crate::inflate::DecodeOpts { record: false, max_out: cfg.max_out });
+                let d = crate::inflate::decode(&buf[bstart..], 0, &[], &crate::inflate::DecodeOpts { record: false, max_out: cfg.max_out });
                 salvage.extend_from_slice(&d.out);
                 let _ = out_len;
                 off = bstart + end_byte + 8;

@@ -390,7 +390,7 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                         done = Some((cr, us, Vec::new()));
                     }
                 } else {
-                    let ex = FixedExpect { crc: cr, len: us as u64 };
+                    let ex = FixedExpect { crc: cr, len: us as u64, end: Some(body.len()) };
                     let m = Member::new(&body, &ex, Cfg { max_flips: 0, ..cfg.clone() }, "");
                     if m.verify(&[]).is_some() {
                         done = Some((cr, us, Vec::new()));
@@ -428,7 +428,7 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                         if done.is_some() {
                             continue;
                         }
-                        let ex = FixedExpect { crc: cr, len: us as u64 };
+                        let ex = FixedExpect { crc: cr, len: us as u64, end: Some(body.len()) };
                         let label = format!("{}: ", name);
                         let m = Member::new(&body, &ex, cfg.clone(), &label);
                         match m.solve() {

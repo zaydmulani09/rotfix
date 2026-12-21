@@ -7,6 +7,9 @@ use crate::scan::{self, Cand, ScanCfg, Scanner, Targets};
 use crate::ui;
 
 pub trait Expect: Sync {
+    fn end_ok(&self, _end_byte: usize) -> bool {
+        true
+    }
     fn expect(&self, end_byte: usize, patches: &[Patch]) -> Option<(u32, u64)>;
     fn len_mod32(&self) -> bool;
     fn trailer(&self) -> bool;
@@ -17,6 +20,21 @@ pub struct GzExpect<'a> {
 }
 
 impl<'a> Expect for GzExpect<'a> {
+    fn end_ok(&self, end: usize) -> bool {
+        let rest = end + 8;
+        if rest > self.data.len() {
+            return false;
+        }
+        if rest == self.data.len() {
+            return true;
+        }
+        let t = &self.data[rest..];
+        if t.iter().all(|&b| b == 0) {
+            return true;
+        }
+        let m = [0x1fu8, 0x8b, 0x08];
+        t.len() >= 3 && (0..3).map(|i| (t[i] ^ m[i]).count_ones()).sum::<u32>() <= 2
+    }
     fn expect(&self, end: usize, patches: &[Patch]) -> Option<(u32, u64)> {
         if end + 8 > self.data.len() {
             return None;
@@ -41,9 +59,13 @@ impl<'a> Expect for GzExpect<'a> {
 pub struct FixedExpect {
     pub crc: u32,
     pub len: u64,
+    pub end: Option<usize>,
 }
 
 impl Expect for FixedExpect {
+    fn end_ok(&self, end: usize) -> bool {
+        self.end.map(|e| e == end).unwrap_or(true)
+    }
     fn expect(&self, _end: usize, _p: &[Patch]) -> Option<(u32, u64)> {
         Some((self.crc, self.len))
     }
@@ -131,6 +153,19 @@ impl<'a> Member<'a> {
             return None;
         }
         let end = ((d.end_bit + 7) / 8) as usize;
+        if !self.expect.end_ok(end) {
+            return None;
+        }
+        for p in patches {
+            for b in 0..8u64 {
+                if p.xor & (1 << b) != 0 {
+                    let bit = p.byte as u64 * 8 + b;
+                    if bit >= d.end_bit && bit < end as u64 * 8 {
+                        return None;
+                    }
+                }
+            }
+        }
         let c = crc::crc32(&d.out);
         let (ec, el) = self.expect.expect(end, patches)?;
         if c == ec && len_ok(self, el, d.out.len() as u64) {
@@ -209,6 +244,16 @@ impl<'a> Member<'a> {
         }
     }
 
+    fn eff_err(&self, d: &Decoded) -> Option<DecodeErr> {
+        if d.err.is_some() {
+            return d.err;
+        }
+        if !self.expect.end_ok(((d.end_bit + 7) / 8) as usize) {
+            return Some(DecodeErr { bit: d.end_bit, kind: ErrKind::Overrun });
+        }
+        None
+    }
+
     pub fn out_of_time(&self) -> bool {
         ui::expired() || self.cfg.deadline.map(|d| std::time::Instant::now() > d).unwrap_or(false)
     }
@@ -217,7 +262,7 @@ impl<'a> Member<'a> {
         if budget == 0 || depth > 6 || self.out_of_time() {
             return Vec::new();
         }
-        match d.err {
+        match self.eff_err(&d) {
             Some(e) => self.hard(basep, d, e, budget, depth),
             None => {
                 let end = ((d.end_bit + 7) / 8) as usize;
@@ -279,10 +324,17 @@ impl<'a> Member<'a> {
                                 HOut::NeedFull
                             } else {
                                 let blk = &d.blocks[bi - 1];
-                                if p < blk.data_start || blk.btype == 0 || (blk.end != u64::MAX && p >= blk.eob) {
+                                if blk.end != u64::MAX && p >= blk.end {
+                                    match scan::decode_block_at(self.data, &ps, blk.end, &d.out[..blk.out_end as usize], 1 << 24) {
+                                        Some(_) => HOut::NeedFull,
+                                        None => HOut::Reject,
+                                    }
+                                } else if blk.btype == 0 && p >= blk.data_start && (blk.end == u64::MAX || p < blk.end) {
+                                    HOut::Reject
+                                } else if p < blk.data_start || blk.btype == 0 || (blk.end != u64::MAX && p >= blk.eob) {
                                     let hist = &d.out[..blk.out_start as usize];
                                     match scan::decode_block_at(self.data, &ps, blk.start, hist, 1 << 24) {
-                                        Some((_, end, _, _)) if end > f || blk.end == u64::MAX || end != blk.end => HOut::NeedFull,
+                                        Some((_, end, last, _)) if end > f || blk.end == u64::MAX || end != blk.end || last != blk.last => HOut::NeedFull,
                                         Some(_) => HOut::Reject,
                                         None => {
                                             if p >= blk.end && blk.end != u64::MAX {
@@ -326,7 +378,7 @@ impl<'a> Member<'a> {
             cands.push(ps.clone());
         }
         cands.extend(full);
-        cands.sort_by_key(|c| weight(c));
+        cands.sort_by(|a, b| weight(a).cmp(&weight(b)).then(a.cmp(b)));
         let mut seen = std::collections::HashSet::new();
         cands.retain(|c| seen.insert(c.clone()));
         cands.truncate(self.cfg.max_survivors * 4);
@@ -342,14 +394,15 @@ impl<'a> Member<'a> {
                 continue;
             }
             let d2 = decode(self.data, 0, ps, &DecodeOpts { record: true, max_out: self.cfg.max_out });
-            if let Some(e2) = d2.err {
+            if let Some(e2) = self.eff_err(&d2) {
                 if e2.bit <= f {
                     continue;
                 }
             }
             let s = self.search(ps, d2, budget - used, depth + 1);
             sols.extend(s);
-            if sols.iter().any(|s| s.weight <= base_w + used) && sols.len() > 1 {
+            let wmin = sols.iter().map(|s| s.weight).min().unwrap_or(usize::MAX);
+            if sols.iter().filter(|s| s.weight == wmin).count() > 1 && wmin <= base_w + used {
                 break;
             }
         }

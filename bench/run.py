@@ -55,19 +55,19 @@ def make_corpus(d):
     if not os.path.exists(p):
         from PIL import Image, ImageDraw
         rnd = random.Random(5)
-        im = Image.new('RGB', (480, 360))
+        im = Image.new('RGB', (1024, 768))
         dr = ImageDraw.Draw(im)
-        for y in range(360):
-            for x in range(0, 480, 6):
-                dr.rectangle([x, y, x + 5, y], fill=((x * 255) // 480, (y * 255) // 360, (x ^ y) & 255))
-        for i in range(30):
-            x0, y0 = rnd.randint(0, 400), rnd.randint(0, 300)
+        for y in range(768):
+            for x in range(0, 1024, 4):
+                dr.rectangle([x, y, x + 3, y], fill=((x * 255) // 1024, (y * 255) // 768, ((x ^ y) + rnd.randint(0, 40)) & 255))
+        for i in range(60):
+            x0, y0 = rnd.randint(0, 900), rnd.randint(0, 700)
             dr.ellipse([x0, y0, x0 + rnd.randint(10, 80), y0 + rnd.randint(10, 60)], outline=(255, 255, 255), width=3)
         im.save(p)
     out['png (Pillow)'] = p
     p = os.path.join(d, 'ffmpeg.png')
     if not os.path.exists(p):
-        sh(f'ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=640x480 -frames:v 1 {p}')
+        sh(f'ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 {p}')
     out['png (ffmpeg)'] = p
     p = os.path.join(d, 'src.tar.xz')
     if not os.path.exists(p):
