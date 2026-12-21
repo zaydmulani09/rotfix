@@ -34,7 +34,10 @@ def run_one(exe, path, data, orig_sha, workdir, extra=()):
     if os.path.exists(out):
         os.remove(out)
     t0 = time.time()
-    r = subprocess.run([exe, '-q', '--no-salvage', '-o', out, *extra, src], capture_output=True, text=True)
+    try:
+        r = subprocess.run([exe, '-q', '--no-salvage', '-t', '240', '-o', out, *extra, src], capture_output=True, text=True, timeout=400)
+    except subprocess.TimeoutExpired:
+        return 'timeout', time.time() - t0, ''
     dt = time.time() - t0
     if r.returncode == 0:
         if os.path.exists(out):

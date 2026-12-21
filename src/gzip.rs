@@ -212,7 +212,11 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             }
             Outcome::Ambiguous { sols } => {
                 rep.status = Status::Ambiguous;
-                rep.notes.push(format!("{}{} different fixes all pass the CRC and length checks; refusing to guess", label, sols.len()));
+                if sols.len() == 1 {
+                    rep.notes.push(format!("{}one fix passes every check, but the search was large enough that a chance match cannot be ruled out; refusing to guess", label));
+                } else {
+                    rep.notes.push(format!("{}{} different fixes all pass the CRC and length checks; refusing to guess", label, sols.len()));
+                }
                 for (i, s) in sols.iter().take(8).enumerate() {
                     let locs: Vec<String> = s.patches.iter().map(|p| format!("byte {} xor {:#04x}", bstart + p.byte, p.xor)).collect();
                     rep.notes.push(format!("  option {}: {}", i + 1, locs.join(", ")));

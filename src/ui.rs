@@ -11,6 +11,7 @@ pub struct Ui {
     pub tested: Arc<AtomicU64>,
     pub total: Arc<AtomicU64>,
     pub hits: Arc<AtomicU64>,
+    pub compared: AtomicU64,
     live: AtomicBool,
 }
 
@@ -25,6 +26,7 @@ pub fn ui() -> &'static Ui {
         tested: Arc::new(AtomicU64::new(0)),
         total: Arc::new(AtomicU64::new(0)),
         hits: Arc::new(AtomicU64::new(0)),
+        compared: AtomicU64::new(0),
         live: AtomicBool::new(false),
     })
 }

@@ -45,6 +45,9 @@ pub fn uses_too_far(base: &Base) -> bool {
 
 fn maximal_score(base: &Base, data: &[u8], c: &crate::scan::Cand, until: usize, far3: bool) -> Option<u32> {
     let j = c.resync as usize;
+    if c.tok as usize > until {
+        return None;
+    }
     let quick = maximal_range(base, data, c, (j + 48).min(until.max(j) + 1024), far3)?;
     if quick > 0 {
         return Some(quick + 1000);
@@ -345,13 +348,13 @@ pub fn windows(base: &Base, max_bits: u64) -> Vec<Window> {
     let mut prev: Option<usize> = None;
     let mut clusters = 0;
     for &v in &nm {
-        let gap_ok = prev.map(|p| v > p + 8192).unwrap_or(true);
+        let gap_ok = prev.map(|p| v > p + 32768).unwrap_or(true);
         prev = Some(v);
         if !gap_ok {
             continue;
         }
         clusters += 1;
-        if clusters > 16 {
+        if clusters > 4 {
             break;
         }
         let t0 = v.saturating_sub(2048);
@@ -361,7 +364,8 @@ pub fn windows(base: &Base, max_bits: u64) -> Vec<Window> {
     }
     let an = text_anomalies(out, &ranges);
     let mut seen = std::collections::HashSet::new();
-    for &q in an.iter().take(64) {
+    let have_struct = !w.is_empty();
+    for &q in an.iter().take(if have_struct { 0 } else { 8 }) {
         let mut pos = q;
         for _ in 0..6 {
             let t = toks.find_by_out(pos as u64);

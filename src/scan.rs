@@ -271,6 +271,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn report(&self, c: Cand, out: &mut Vec<(Cand, Vec<u32>)>) {
+        crate::ui::ui().compared.fetch_add(1, Ordering::Relaxed);
         if self.keep.is_none() && !self.targets.any(c.delta, c.e) {
             return;
         }
@@ -411,6 +412,7 @@ impl<'a> Scanner<'a> {
                                 continue;
                             }
                             if self.keep.is_none() && !self.targets.any(d2, ef) {
+                                crate::ui::ui().compared.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
                             let c = Cand { patches: ps.to_vec(), tok: t as u32, resync: tok, delta: d2, dtok: ntok as i64 - (tok as i64 - t as i64), e: ef, bit: p };

@@ -15,6 +15,7 @@ options:
   -b, --burst N       also try bursts up to N bits long in the whole-file scan (default 1)
   -j, --threads N     worker threads (default: all cores)
   -f, --format F      force the format: gzip, zip, png, xz, zstd, bzip2
+  -t, --time-limit S  stop searching after S seconds (default 900)
   -q, --quiet         no progress output
       --no-salvage    do not write a salvage file when repair fails
   -h, --help          this text
@@ -142,6 +143,11 @@ fn main() {
                 cfg.threads = need(i).parse().unwrap_or_else(|_| exit(3));
                 i += 1;
             }
+            "-t" | "--time-limit" => {
+                let secs: u64 = need(i).parse().unwrap_or_else(|_| exit(3));
+                cfg.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+                i += 1;
+            }
             "-f" | "--format" => {
                 fmt = Some(need(i));
                 i += 1;
@@ -159,6 +165,9 @@ fn main() {
             }
         }
         i += 1;
+    }
+    if cfg.deadline.is_none() {
+        cfg.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(900));
     }
     let file = match file {
         Some(f) => f,
