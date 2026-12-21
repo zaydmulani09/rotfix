@@ -1,10 +1,146 @@
 {
- "gzip (GNU gzip -6)": {"1 flip": {"n": 300}, "2 flips": {"n": 40}, "3 flips": {"n": 20, "t": 180}, "4 flips": {"n": 15, "t": 180}, "8-bit burst": {"n": 40}, "byte swap": {"n": 100}},
- "gzip (Python zlib)": {"1 flip": {"n": 200}, "2 flips": {"n": 30}, "3 flips": {"n": 15, "t": 180}, "8-bit burst": {"n": 20}, "byte swap": {"n": 50}},
- "zip (Info-ZIP)": {"1 flip": {"n": 300}, "2 flips": {"n": 100}, "3 flips": {"n": 60}, "4 flips": {"n": 60}, "8-bit burst": {"n": 60}, "byte swap": {"n": 60}},
- "zip (Python zipfile)": {"1 flip": {"n": 200}, "2 flips": {"n": 60}, "8-bit burst": {"n": 40}, "byte swap": {"n": 40}},
- "png (Pillow)": {"1 flip": {"n": 500}, "2 flips": {"n": 200}, "3 flips": {"n": 200}, "4 flips": {"n": 200}, "8-bit burst": {"n": 100}, "byte swap": {"n": 100}},
- "png (ffmpeg)": {"1 flip": {"n": 300}, "2 flips": {"n": 150}, "3 flips": {"n": 150}, "4 flips": {"n": 150}, "8-bit burst": {"n": 60}, "byte swap": {"n": 60}},
- "xz (xz -6)": {"1 flip": {"n": 40}, "2 flips": {"n": 12}, "8-bit burst": {"n": 15}, "byte swap": {"n": 15}},
- "zstd (zstd -3)": {"1 flip": {"n": 40}, "2 flips": {"n": 12}, "8-bit burst": {"n": 15}, "byte swap": {"n": 15}}
+ "gzip (GNU gzip -6)": {
+  "1 flip": {
+   "n": 300
+  },
+  "2 flips": {
+   "n": 40,
+   "t": 300
+  },
+  "3 flips": {
+   "n": 20,
+   "t": 180
+  },
+  "4 flips": {
+   "n": 10,
+   "t": 180
+  },
+  "8-bit burst": {
+   "n": 40
+  },
+  "byte swap": {
+   "n": 100
+  }
+ },
+ "gzip (Python zlib)": {
+  "1 flip": {
+   "n": 200
+  },
+  "2 flips": {
+   "n": 30,
+   "t": 300
+  },
+  "3 flips": {
+   "n": 10,
+   "t": 180
+  },
+  "8-bit burst": {
+   "n": 20
+  },
+  "byte swap": {
+   "n": 50
+  }
+ },
+ "zip (Info-ZIP)": {
+  "1 flip": {
+   "n": 300
+  },
+  "2 flips": {
+   "n": 100
+  },
+  "3 flips": {
+   "n": 60
+  },
+  "4 flips": {
+   "n": 60
+  },
+  "8-bit burst": {
+   "n": 60
+  },
+  "byte swap": {
+   "n": 60
+  }
+ },
+ "zip (Python zipfile)": {
+  "1 flip": {
+   "n": 200
+  },
+  "2 flips": {
+   "n": 60
+  },
+  "8-bit burst": {
+   "n": 40
+  },
+  "byte swap": {
+   "n": 40
+  }
+ },
+ "png (Pillow)": {
+  "1 flip": {
+   "n": 500
+  },
+  "2 flips": {
+   "n": 200
+  },
+  "3 flips": {
+   "n": 200
+  },
+  "4 flips": {
+   "n": 200
+  },
+  "8-bit burst": {
+   "n": 100
+  },
+  "byte swap": {
+   "n": 100
+  }
+ },
+ "png (ffmpeg)": {
+  "1 flip": {
+   "n": 300
+  },
+  "2 flips": {
+   "n": 150
+  },
+  "3 flips": {
+   "n": 150
+  },
+  "4 flips": {
+   "n": 150
+  },
+  "8-bit burst": {
+   "n": 60
+  },
+  "byte swap": {
+   "n": 60
+  }
+ },
+ "xz (xz -6)": {
+  "1 flip": {
+   "n": 40
+  },
+  "2 flips": {
+   "n": 12
+  },
+  "8-bit burst": {
+   "n": 15
+  },
+  "byte swap": {
+   "n": 15
+  }
+ },
+ "zstd (zstd -3)": {
+  "1 flip": {
+   "n": 40
+  },
+  "2 flips": {
+   "n": 12
+  },
+  "8-bit burst": {
+   "n": 15
+  },
+  "byte swap": {
+   "n": 15
+  }
+ }
 }

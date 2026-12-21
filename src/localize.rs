@@ -334,8 +334,8 @@ pub fn windows(base: &Base, max_bits: u64) -> Vec<Window> {
     };
     let bit_after = |o: usize| -> u64 {
         let t = toks.find_by_out(o as u64);
-        if t + 1 < toks.len() {
-            toks.bit[t + 1] as u64
+        if t + 4 < toks.len() {
+            toks.bit[t + 4] as u64
         } else {
             base.dec.end_bit
         }
