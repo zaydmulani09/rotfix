@@ -181,6 +181,14 @@ impl<'a> Member<'a> {
                     ui::debug(&format!("verified by CRC but {} matches break the encoder's rules; rejecting", bad));
                     return None;
                 }
+            } else {
+                let d2 = decode(self.data, 0, patches, &DecodeOpts { record: true, max_out: self.cfg.max_out });
+                let (copies, bad, _) = crate::localize::dec_stats(&d2);
+                let rule = multi::fingerprint(&d2.blocks);
+                if bad > 0 && copies > 200 && (rule.is_some() || bad * 200 <= copies) {
+                    ui::debug(&format!("verified by CRC but the repaired stream looks like a known encoder and {} matches break its rules; rejecting", bad));
+                    return None;
+                }
             }
             Some(Solution { multi: false, patches: patches.to_vec(), weight: weight(patches), end_byte: end, crc: c, out_len: d.out.len() as u64 })
         } else {
