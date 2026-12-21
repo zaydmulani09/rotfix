@@ -192,9 +192,10 @@ impl<'a> Member<'a> {
         let d = decode(self.data, 0, &[], &DecodeOpts { record: true, max_out: self.cfg.max_out });
         {
             let (copies, bad, _) = crate::localize::dec_stats(&d);
-            let inv = copies > 200 && bad * 200 <= copies;
+            let rule = multi::fingerprint(&d.blocks);
+            let inv = copies > 200 && (rule.is_some() || bad * 200 <= copies);
             *self.inv.lock().unwrap() = inv;
-            *self.rule.lock().unwrap() = multi::fingerprint(&d.blocks);
+            *self.rule.lock().unwrap() = rule;
             ui::debug(&format!("copies {} encoder-rule violations {} -> enforce {}", copies, bad, inv));
         }
         if d.err.is_none() {
@@ -538,6 +539,42 @@ impl<'a> Member<'a> {
             base.build_x(delta);
         }
         let mut variants: Vec<Vec<Patch>> = vec![Vec::new()];
+        if flagged.len() <= 1 && base.n > (4 << 20) {
+            let mut ws: Vec<(u64, u64)> = crate::localize::windows(&base, self.cfg.max_window_bits).iter().map(|w| (w.lo, w.hi)).collect();
+            for &b in &flagged {
+                ws.push((base.dec.blocks[b].start, base.dec.blocks[b].end));
+            }
+            ws.sort();
+            if !ws.is_empty() {
+                let mut targets = Targets::default();
+                targets.add(delta, t_main, 0, u64::MAX, 0);
+                let mut total = 0u64;
+                for &(lo, hi) in &ws {
+                    total += scan::count_candidates(&base, &ScanCfg { threads: 1, burst: 1, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false, min_burst: 1 });
+                }
+                ui::say(&format!("  {}checking {} suspect region(s) first ({} candidates)", self.label, ws.len(), ui::human(total)));
+                let live = ui::live("suspect regions", total);
+                ui::ui().compared.store(0, std::sync::atomic::Ordering::Relaxed);
+                let mut found = Vec::new();
+                for &(lo, hi) in &ws {
+                    let cfg = ScanCfg { threads: self.cfg.threads, burst: 1, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false, min_burst: 1 };
+                    let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None, pre: Some(&pre) };
+                    found.extend(sc.run());
+                }
+                drop(live);
+                *self.trials.lock().unwrap() += ui::ui().compared.load(std::sync::atomic::Ordering::Relaxed) as f64 / 4294967296.0;
+                for (c, _) in found.iter().take(16) {
+                    let mut ps = basep.to_vec();
+                    ps.extend(c.patches.iter().cloned());
+                    if let Some(s) = self.verify(&merge_patches(&ps)) {
+                        sols.push(s);
+                    }
+                }
+                if !sols.is_empty() {
+                    return sols;
+                }
+            }
+        }
         if flagged.len() <= 1 {
             let mut targets = Targets::default();
             targets.add(delta, t_main, 0, u64::MAX, 0);

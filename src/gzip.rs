@@ -167,8 +167,13 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                     break;
                 }
                 _ => {
+                    let base_ok = ti == 0 && first_block_ok(&t, off);
+                    let failed = matches!(o, Outcome::Failed { .. });
                     if first_out.is_none() {
                         first_out = Some(o);
+                    }
+                    if ti == 0 && (base_ok || !failed) {
+                        break;
                     }
                 }
             }
