@@ -239,7 +239,7 @@ fn main() {
                     if !s.is_empty() {
                         let dest = if rep.salvage_raw { raw_salvage_name(&path) } else { default_out(&path, &rep.salvage_ext) };
                         if std::fs::write(&dest, s).is_ok() {
-                            println!("  wrote the {} bytes before the first damage to {}", s.len(), dest.display());
+                            println!("  wrote the first {} bytes of output, up to the first damage that could be located, to {}", s.len(), dest.display());
                         }
                     }
                 }

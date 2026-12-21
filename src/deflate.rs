@@ -588,6 +588,13 @@ impl<'a> Member<'a> {
             let (lo, hi) = if flagged.len() == 1 { (base.dec.blocks[flagged[0]].start, base.dec.blocks[flagged[0]].end) } else { (0, u64::MAX) };
             let cfg = ScanCfg { threads: self.cfg.threads, burst: self.cfg.burst, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false, min_burst: 1 };
             let total = scan::count_candidates(&base, &cfg);
+            let frac = if delta == 0 { 0.5 } else { 0.01 };
+            let est = total as f64 * frac * targets.len() as f64 / 4294967296.0;
+            let limit = if basep.is_empty() { self.cfg.accept_risk } else { self.cfg.accept_risk_multi };
+            if *self.trials.lock().unwrap() + est > limit {
+                ui::say(&format!("  {}skipping the whole-file scan: {} candidates would leave too much room for a chance match", self.label, ui::human(total)));
+                return sols;
+            }
             ui::say(&format!("  {}stream decodes but CRC/length mismatch (length off by {}); scanning {} single-error candidates", self.label, delta, ui::human(total)));
             let live = ui::live("CRC algebra scan", total);
             let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None, pre: Some(&pre) };

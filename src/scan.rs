@@ -573,18 +573,37 @@ pub fn fill_effects(base: &Base, data: &[u8], cands: &mut [Cand], threads: usize
     if cands.is_empty() {
         return;
     }
-    let mut by: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut rs: Vec<usize> = cands.iter().map(|c| c.resync as usize).collect();
+    rs.sort();
+    rs.dedup();
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for &r in &rs {
+        match clusters.last_mut() {
+            Some(c) if r <= c.1 + 65536 => c.1 = r,
+            _ => clusters.push((r, r)),
+        }
+    }
+    let cl_of = |r: usize| -> usize { clusters.partition_point(|c| c.1 < r) };
+    let mut by: HashMap<(i64, usize), (usize, usize)> = HashMap::new();
     for c in cands.iter() {
-        let e = by.entry(c.delta).or_insert((usize::MAX, 0));
+        let k = (c.delta, cl_of(c.resync as usize));
+        let e = by.entry(k).or_insert((usize::MAX, 0));
         e.0 = e.0.min(c.resync as usize);
         e.1 = e.1.max(c.resync as usize);
     }
-    let xs: HashMap<i64, (usize, Vec<u32>)> = by.iter().map(|(&d, &(lo, hi))| (d, (lo, base.x_range(d, lo, hi)))).collect();
+    let keys: Vec<((i64, usize), (usize, usize))> = by.into_iter().collect();
+    let xs: HashMap<(i64, usize), (usize, Vec<u32>)> = std::thread::scope(|sc| {
+        let th = threads.max(1);
+        let chunk = (keys.len() + th - 1) / th;
+        let hs: Vec<_> = keys.chunks(chunk.max(1)).map(|ch| sc.spawn(move || ch.iter().map(|&(k, (lo, hi))| (k, (lo, base.x_range(k.0, lo, hi)))).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
     let th = threads.max(1);
     let chunk = (cands.len() + th - 1) / th;
     std::thread::scope(|sc| {
         for ch in cands.chunks_mut(chunk) {
             let xs = &xs;
+            let cl_of = &cl_of;
             sc.spawn(move || {
                 let mut scratch = Vec::new();
                 let mut sa = Vec::new();
@@ -614,7 +633,7 @@ pub fn fill_effects(base: &Base, data: &[u8], cands: &mut [Cand], threads: usize
                         }
                         _ => continue,
                     }
-                    let (lo, xv) = &xs[&c.delta];
+                    let (lo, xv) = &xs[&(c.delta, cl_of(j))];
                     let x = xv[j - lo];
                     let (d2, e) = base.effect_x(t, j, &region, None, Some(x), &mut sa);
                     c.delta = d2;
