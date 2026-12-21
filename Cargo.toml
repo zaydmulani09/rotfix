@@ -1,0 +1,18 @@
+[package]
+name = "rotfix"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Repair bit-rotted compressed files using only the checksums already inside them"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 4
+lto = "thin"
+panic = "unwind"
+
+[profile.dev]
+opt-level = 2
