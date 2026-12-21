@@ -90,6 +90,7 @@ pub fn run(format: &str, data: &[u8], cfg: &Cfg) -> FileReport {
         "gzip" => rotfix::gzip::repair(data, cfg),
         "png" => rotfix::png::repair(data, cfg),
         "zip" => rotfix::zip::repair(data, cfg),
+        "xz" => rotfix::xz::repair(data, cfg),
         _ => {
             let mut r = FileReport::new(format);
             r.status = Status::Failed;
