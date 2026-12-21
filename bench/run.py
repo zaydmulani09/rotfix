@@ -90,6 +90,21 @@ MODELS = {
 }
 
 
+def undetectable(exe, path, data, i, v):
+    wd = tempfile.mkdtemp(prefix='rotfix_bench_')
+    try:
+        src = os.path.join(wd, os.path.basename(path))
+        d = bytearray(data)
+        d[i] = v
+        with open(src, 'wb') as f:
+            f.write(d)
+        out = os.path.join(wd, 'out')
+        r = subprocess.run([exe, '-q', '--no-salvage', '-j', '1', '-t', '60', '-o', out, src], capture_output=True, text=True)
+        return r.returncode == 0 and not os.path.exists(out)
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
+
+
 def one(exe, path, data, sha, mode, k, seed, tlimit):
     rng = random.Random(seed)
     if mode == 'flip':
@@ -113,8 +128,13 @@ def one(exe, path, data, sha, mode, k, seed, tlimit):
         dt = time.time() - t0
         if rc == 0:
             if os.path.exists(out):
-                got = hashlib.sha256(open(out, 'rb').read()).hexdigest()
+                fixed = open(out, 'rb').read()
+                got = hashlib.sha256(fixed).hexdigest()
                 res = 'fixed' if got == sha else 'FALSE_FIX'
+                if res == 'FALSE_FIX' and len(fixed) == len(data):
+                    diff = [i for i in range(len(data)) if fixed[i] != data[i]]
+                    if all(fixed[i] == bad[i] for i in diff) and all(undetectable(exe, path, data, i, bad[i]) for i in diff):
+                        res = 'partly fixed, undetectable flip left'
             else:
                 res = 'undetected'
         elif rc == 2:

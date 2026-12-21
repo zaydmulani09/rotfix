@@ -95,6 +95,35 @@ fn extra_ok(e: &[u8]) -> bool {
     i == e.len()
 }
 
+fn ut_matches(t: u32, time: u16, date: u16) -> bool {
+    let (tm, dt) = (time as u32, date as u32);
+    let y = 1980 + (dt >> 9);
+    let mo = (dt >> 5) & 15;
+    let d = dt & 31;
+    let (y, m) = if mo <= 2 { (y as i64 - 1, mo as i64 + 9) } else { (y as i64, mo as i64 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let naive = days * 86400 + ((tm >> 11) as i64) * 3600 + (((tm >> 5) & 63) as i64) * 60 + ((tm & 31) as i64) * 2;
+    let diff = (t as i64 - naive).abs();
+    diff <= 14 * 3600 + 2 && (diff % 900 <= 2 || diff % 900 >= 898)
+}
+
+fn ut_time(e: &[u8]) -> Option<u32> {
+    let mut i = 0;
+    while i + 4 <= e.len() {
+        let id = u16le(e, i);
+        let l = u16le(e, i + 2) as usize;
+        if id == 0x5455 && l >= 5 && i + 4 + l <= e.len() && e[i + 4] & 1 != 0 {
+            return Some(u32le(e, i + 5));
+        }
+        i += 4 + l;
+    }
+    None
+}
+
 fn dos_ok(time: u16, date: u16) -> bool {
     let s = (time & 31) as u32;
     let m = ((time >> 5) & 63) as u32;
@@ -221,6 +250,48 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             break;
         }
         cx.fix_sig(o, &CSIG, "central directory entry signature");
+        let next_ok = |b: &[u8], e: usize| -> bool { e == eocd || (e < eocd && sig_dist(b, e, &CSIG) == 0) };
+        {
+            if !parse_central(&cx.buf, o).map(|(_, e)| next_ok(&cx.buf, e)).unwrap_or(false) {
+                let mut hits = Vec::new();
+                for f in [28usize, 30, 32] {
+                    for bit in 0..16 {
+                        let mut b2 = cx.buf.clone();
+                        let v = u16le(&b2, o + f) ^ (1 << bit);
+                        b2[o + f..o + f + 2].copy_from_slice(&v.to_le_bytes());
+                        if let Some((c2, e2)) = parse_central(&b2, o) {
+                            let lo = c2.local as usize;
+                            let name_ok = f != 28 || (lo + 30 + c2.name.len() <= b2.len() && b2[lo + 30..lo + 30 + c2.name.len()] == c2.name[..]);
+                            let extra_fine = f != 30 || extra_ok(&c2.extra);
+                            let mut k = cents.len() + 1;
+                            let mut e = e2;
+                            while e < eocd && sig_dist(&b2, e, &CSIG) == 0 {
+                                match parse_central(&b2, e) {
+                                    Some((_, e3)) => {
+                                        e = e3;
+                                        k += 1;
+                                    }
+                                    None => break,
+                                }
+                            }
+                            let chain_ok = e == eocd && (k == n_ent || u16le(&b2, eocd + 8) as usize != n_ent);
+                            if next_ok(&b2, e2) && name_ok && extra_fine && chain_ok {
+                                hits.push((f, v));
+                            }
+                        }
+                    }
+                }
+                if hits.len() == 1 {
+                    let (f, v) = hits[0];
+                    let what = match f {
+                        28 => "name length",
+                        30 => "extra field length",
+                        _ => "comment length",
+                    };
+                    cx.set_u16(o + f, v, &format!("{} in central directory entry at byte {}", what, o));
+                }
+            }
+        }
         match parse_central(&cx.buf, o) {
             Some((c, end)) => {
                 cents.push(c);
@@ -229,7 +300,8 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             None => break,
         }
     }
-    if o != eocd {
+    let cd_broken = o != eocd;
+    if cd_broken {
         cx.notes.push("central directory does not end where the end record says".into());
     }
     if cents.len() != n_ent {
@@ -239,11 +311,38 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
     if cd_size != eocd - cd_off {
         cx.set_u32(eocd + 12, (eocd - cd_off) as u32, "central directory size in end record");
     }
-    let mut locals: Vec<usize> = cents.iter().map(|c| c.local as usize).collect();
+    let mut locals: Vec<usize> = cents
+        .iter()
+        .map(|c| {
+            let lo = c.local as usize;
+            if sig_dist(&cx.buf, lo, &LSIG) <= 2 {
+                return lo;
+            }
+            let mut hit = lo;
+            for d in 0..32u32 {
+                let cand = (c.local ^ (1 << d)) as usize;
+                if sig_dist(&cx.buf, cand, &LSIG) == 0 && cand + 30 + c.name.len() <= cd_off && cx.buf[cand + 30..cand + 30 + c.name.len()] == c.name[..] {
+                    hit = cand;
+                }
+            }
+            hit
+        })
+        .collect();
     let mut sorted: Vec<usize> = locals.clone();
     sorted.sort();
     let mut failed = false;
     let mut ambiguous = false;
+    if cd_broken {
+        failed = true;
+    }
+    let mut flag_votes: std::collections::HashMap<u16, usize> = std::collections::HashMap::new();
+    for c in &cents {
+        *flag_votes.entry(c.flags).or_insert(0) += 1;
+        let lo = c.local as usize;
+        if lo + 30 <= cx.buf.len() && sig_dist(&cx.buf, lo, &LSIG) == 0 {
+            *flag_votes.entry(u16le(&cx.buf, lo + 6)).or_insert(0) += 1;
+        }
+    }
     for (i, c) in cents.clone().iter().enumerate() {
         let name = String::from_utf8_lossy(&c.name).to_string();
         let mut lo = c.local as usize;
@@ -276,27 +375,35 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
         let nl = c.name.len();
         let lname = cx.buf[lo + 30..lo + 30 + nl].to_vec();
         if lname != c.name {
-            let support = |nm: &[u8]| -> usize {
-                let parent = match nm[..nm.len().saturating_sub(1)].iter().rposition(|&b| b == b'/') {
-                    Some(k) => &nm[..=k],
-                    None => return 0,
-                };
-                cents.iter().filter(|o| o.off != c.off && o.name.starts_with(parent)).count()
+            let neigh = |nm: &[u8]| -> usize {
+                let mut best = 0;
+                for j in [i.wrapping_sub(1), i + 1] {
+                    if let Some(o) = cents.get(j) {
+                        let k = o.name.iter().zip(nm.iter()).take_while(|(a, b)| a == b).count();
+                        best = best.max(k);
+                    }
+                }
+                best
             };
-            let (sl, sc) = (support(&lname), support(&c.name));
-            let pick_local = match unicode_name_crc(&c.extra) {
-                Some(v) => crc::crc32(&lname) == v,
+            let (sl, sc) = (neigh(&lname), neigh(&c.name));
+            let local_printable = lname.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
+            let cent_printable = c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
+            let (pick_local, decided) = match unicode_name_crc(&c.extra) {
+                Some(v) => (crc::crc32(&lname) == v, true),
                 None => {
                     if sl != sc {
-                        sl > sc
+                        (sl > sc, true)
+                    } else if local_printable != cent_printable {
+                        (local_printable, true)
                     } else {
-                        !c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ') && lname.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+                        (false, false)
                     }
                 }
             };
-            let decided = unicode_name_crc(&c.extra).is_some() || sl != sc;
-            let local_printable = lname.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
-            let cent_printable = c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
+            if !decided {
+                cx.notes.push(format!("{}: the two copies of the file name differ and neither can be confirmed", name));
+                ambiguous = true;
+            }
             if pick_local {
                 for k in 0..nl {
                     if cx.buf[c.off + 46 + k] != lname[k] {
@@ -305,11 +412,7 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                         cx.buf[c.off + 46 + k] = lname[k];
                     }
                 }
-            } else if cent_printable || !local_printable {
-                if cent_printable && local_printable && !decided {
-                    cx.notes.push(format!("{}: the two copies of the file name differ and neither is checksummed; kept the central directory copy", name));
-                    ambiguous = true;
-                }
+            } else {
                 for k in 0..nl {
                     if cx.buf[lo + 30 + k] != c.name[k] {
                         let x = cx.buf[lo + 30 + k] ^ c.name[k];
@@ -351,23 +454,7 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             };
             if let (Some((lpos, lt)), Some((cpos, ct))) = (find_ut(&lext), find_ut(&c.extra)) {
                 if lt != ct {
-                    let consistent = |t: u32| -> bool {
-                        let (tm, dt) = (c.time as u32, c.date as u32);
-                        let y = 1980 + (dt >> 9);
-                        let mo = (dt >> 5) & 15;
-                        let d = dt & 31;
-                        let days_from = |y: u32, m: u32, d: u32| -> i64 {
-                            let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
-                            let era = y.div_euclid(400);
-                            let yoe = y - era * 400;
-                            let doy = (153 * m + 2) / 5 + d as i64 - 1;
-                            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-                            era * 146097 + doe - 719468
-                        };
-                        let naive = days_from(y, mo, d) * 86400 + ((tm >> 11) as i64) * 3600 + (((tm >> 5) & 63) as i64) * 60 + ((tm & 31) as i64) * 2;
-                        let diff = (t as i64 - naive).abs();
-                        diff <= 14 * 3600 + 2 && (diff % 900 <= 2 || diff % 900 >= 898)
-                    };
+                    let consistent = |t: u32| -> bool { ut_matches(t, c.time, c.date) };
                     let (lc, cc) = (consistent(lt), consistent(ct));
                     if cc && !lc {
                         cx.set_u32(lo + 30 + nl + lpos, ct, &format!("{}: timestamp in local extra field", name));
@@ -380,12 +467,24 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                 }
             }
         }
-        let flags = c.flags;
-        let has_dd = flags & 8 != 0;
         let lflags = u16le(&cx.buf, lo + 6);
+        let mut flags = c.flags;
         if lflags != flags {
-            cx.set_u16(lo + 6, flags, &format!("{}: flags in local header", name));
+            let vc = flag_votes.get(&c.flags).copied().unwrap_or(0);
+            let vl = flag_votes.get(&lflags).copied().unwrap_or(0);
+            if (lflags & 1 == 0 && c.flags & 1 != 0) || vl > vc {
+                flags = lflags;
+            } else if !(c.flags & 1 == 0 && lflags & 1 != 0) && vl == vc {
+                cx.notes.push(format!("{}: the two copies of the flags differ and neither can be confirmed", name));
+                ambiguous = true;
+            }
+            if flags != c.flags {
+                cx.set_u16(c.off + 8, flags, &format!("{}: flags in central directory", name));
+            } else {
+                cx.set_u16(lo + 6, flags, &format!("{}: flags in local header", name));
+            }
         }
+        let has_dd = flags & 8 != 0;
         let lmethod = u16le(&cx.buf, lo + 8);
         let method = if c.method == 0 || c.method == 8 { c.method } else { lmethod };
         if method != c.method {
@@ -399,12 +498,26 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             if dos_ok(lt, ld) && !dos_ok(c.time, c.date) {
                 cx.set_u16(c.off + 12, lt, &format!("{}: time in central directory", name));
                 cx.set_u16(c.off + 14, ld, &format!("{}: date in central directory", name));
-            } else {
-                if dos_ok(lt, ld) {
-                    cx.notes.push(format!("{}: the two copies of the timestamp differ; kept the central directory copy", name));
-                }
+            } else if !dos_ok(lt, ld) {
                 cx.set_u16(lo + 10, c.time, &format!("{}: time in local header", name));
                 cx.set_u16(lo + 12, c.date, &format!("{}: date in local header", name));
+            } else {
+                let lext = cx.buf[lo + 30 + nl..lo + 30 + nl + lel].to_vec();
+                let ut = ut_time(&c.extra).or_else(|| ut_time(&lext));
+                let (lm, cm) = match ut {
+                    Some(t) => (ut_matches(t, lt, ld), ut_matches(t, c.time, c.date)),
+                    None => (false, false),
+                };
+                if cm && !lm {
+                    cx.set_u16(lo + 10, c.time, &format!("{}: time in local header", name));
+                    cx.set_u16(lo + 12, c.date, &format!("{}: date in local header", name));
+                } else if lm && !cm {
+                    cx.set_u16(c.off + 12, lt, &format!("{}: time in central directory", name));
+                    cx.set_u16(c.off + 14, ld, &format!("{}: date in central directory", name));
+                } else {
+                    cx.notes.push(format!("{}: the two copies of the timestamp differ and neither can be confirmed", name));
+                    ambiguous = true;
+                }
             }
         }
         let ds = lo + 30 + nl + lel;
@@ -429,6 +542,11 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
         }
         if !has_dd && lcs != csize {
             cx.set_u32(lo + 18, csize, &format!("{}: compressed size in local header", name));
+        }
+        if ds + csize as usize > cd_off {
+            cx.notes.push(format!("{}: data extent runs past the central directory", name));
+            failed = true;
+            continue;
         }
         let body = cx.buf[ds..ds + csize as usize].to_vec();
         let mut crc_opts = vec![c.crc];
