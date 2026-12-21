@@ -123,6 +123,7 @@ pub struct Member<'a> {
     pub rule: std::sync::Mutex<Option<multi::Rule>>,
     pub recursions: std::sync::atomic::AtomicUsize,
     pub inv: std::sync::Mutex<bool>,
+    pub closer: std::sync::Mutex<bool>,
 }
 
 fn depth_hint(basep: &[Patch]) -> usize {
@@ -143,7 +144,7 @@ fn len_ok(m: &Member, want: u64, got: u64) -> bool {
 
 impl<'a> Member<'a> {
     pub fn new(data: &'a [u8], expect: &'a dyn Expect, cfg: Cfg, label: &str) -> Self {
-        Member { data, expect, cfg, trials: std::sync::Mutex::new(0.0), label: label.to_string(), rule: std::sync::Mutex::new(None), recursions: std::sync::atomic::AtomicUsize::new(0), inv: std::sync::Mutex::new(false) }
+        Member { data, expect, cfg, trials: std::sync::Mutex::new(0.0), label: label.to_string(), rule: std::sync::Mutex::new(None), recursions: std::sync::atomic::AtomicUsize::new(0), inv: std::sync::Mutex::new(false), closer: std::sync::Mutex::new(false) }
     }
 
     pub fn verify(&self, patches: &[Patch]) -> Option<Solution> {
@@ -167,6 +168,7 @@ impl<'a> Member<'a> {
             }
         }
         let c = crc::crc32(&d.out);
+        let out_len = d.out.len() as u64;
         let (ec, el) = self.expect.expect(end, patches)?;
         if c == ec && len_ok(self, el, d.out.len() as u64) {
             if let Some(r) = *self.rule.lock().unwrap() {
@@ -190,7 +192,15 @@ impl<'a> Member<'a> {
                     return None;
                 }
             }
-            Some(Solution { multi: false, patches: patches.to_vec(), weight: weight(patches), end_byte: end, crc: c, out_len: d.out.len() as u64 })
+            if *self.closer.lock().unwrap() {
+                let d3 = if inv { d } else { decode(self.data, 0, patches, &DecodeOpts { record: true, max_out: self.cfg.max_out }) };
+                let cm = crate::localize::closer_matches(&d3, 4096);
+                if cm > 0 {
+                    ui::debug(&format!("verified by CRC but {} matches skip a closer copy the encoder would have used; rejecting", cm));
+                    return None;
+                }
+            }
+            Some(Solution { multi: false, patches: patches.to_vec(), weight: weight(patches), end_byte: end, crc: c, out_len: out_len })
         } else {
             None
         }
@@ -204,6 +214,9 @@ impl<'a> Member<'a> {
             let inv = copies > 200 && (rule.is_some() || bad * 200 <= copies);
             *self.inv.lock().unwrap() = inv;
             *self.rule.lock().unwrap() = rule;
+            let cm = crate::localize::closer_matches(&d, 4096);
+            *self.closer.lock().unwrap() = copies > 200 && cm * 1000 <= copies;
+            ui::debug(&format!("closer-match violations {} -> enforce {}", cm, copies > 200 && cm * 1000 <= copies));
             ui::debug(&format!("copies {} encoder-rule violations {} -> enforce {}", copies, bad, inv));
         }
         if d.err.is_none() {

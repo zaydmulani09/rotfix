@@ -433,3 +433,54 @@ pub fn dec_stats(dec: &crate::inflate::Decoded) -> (usize, usize, bool) {
     }
     (copies, bad, far3)
 }
+
+pub fn closer_matches(dec: &crate::inflate::Decoded, chain: usize) -> usize {
+    let toks = &dec.toks;
+    let out = &dec.out;
+    let n = out.len();
+    if n < 3 {
+        return 0;
+    }
+    let h = |p: usize| -> usize { ((out[p] as usize) << 10 ^ (out[p + 1] as usize) << 5 ^ out[p + 2] as usize) & 0x7fff };
+    let mut head = vec![u32::MAX; 1 << 15];
+    let mut prev = vec![u32::MAX; n];
+    let mut ins = 0usize;
+    let mut bad = 0usize;
+    for i in 0..toks.len() {
+        let x = toks.val[i];
+        let q = toks.out[i] as usize;
+        while ins < q && ins + 2 < n {
+            let k = h(ins);
+            prev[ins] = head[k];
+            head[k] = ins as u32;
+            ins += 1;
+        }
+        if crate::inflate::tok_kind(x) != crate::inflate::KIND_COPY || q + 2 >= n {
+            continue;
+        }
+        let l = crate::inflate::copy_len(x) as usize;
+        let d = crate::inflate::copy_dist(x) as usize;
+        if d > q {
+            continue;
+        }
+        let mut p = head[h(q)];
+        let mut steps = 0;
+        while p != u32::MAX && steps < chain {
+            let pp = p as usize;
+            if q - pp >= d {
+                break;
+            }
+            let mut m = 0;
+            while m < l && q + m < n && out[pp + m] == out[q + m] {
+                m += 1;
+            }
+            if m >= l {
+                bad += 1;
+                break;
+            }
+            p = prev[pp];
+            steps += 1;
+        }
+    }
+    bad
+}
