@@ -275,6 +275,13 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
         if sols.len() <= 1 && cfg.max_flips >= 2 {
             sols.extend(crcsolve::solve_two(c.off + 4, m, s, 4096));
         }
+        if &c.typ == b"IDAT" {
+            for x in crcsolve::solve_window(c.off + 4, m, s, 16, 16) {
+                if !sols.contains(&x) {
+                    sols.push(x);
+                }
+            }
+        }
         sols.sort_by_key(|x| crcsolve::weight(&x.patches));
         let tname = String::from_utf8_lossy(&c.typ).to_string();
         ui::say(&format!("  chunk {} {} at byte {}: CRC mismatch, {} candidate fix(es) from the CRC syndrome", ci, tname, c.off, sols.len()));
