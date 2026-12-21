@@ -2,7 +2,9 @@ import json
 import sys
 
 r = json.load(open(sys.argv[1] if len(sys.argv) > 1 else 'bench/results.json'))
-cols = ['fixed', 'partly fixed, undetectable flip left', 'refused', 'failed', 'undetected', 'FALSE_FIX', 'error']
+plan = json.load(open('bench/plan.json'))
+order = [f'{f} | {m}' for f, cells in plan.items() for m in cells]
+r = {k: r[k] for k in order if k in r}
 print('| file | damage | trials | repaired exactly | refused or not repairable | damage not detectable | wrong output | median time when repaired |')
 print('|---|---|---|---|---|---|---|---|')
 for k, v in r.items():

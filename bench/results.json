@@ -1,0 +1,492 @@
+{
+ "gzip (GNU gzip -6) | 1 flip": {
+  "done": true,
+  "n": 300,
+  "size": 74069,
+  "counts": {
+   "fixed": 300
+  },
+  "median_fixed_s": 0.1399860382080078,
+  "wall_s": 14.348703145980835,
+  "false": []
+ },
+ "gzip (GNU gzip -6) | 2 flips": {
+  "done": true,
+  "n": 40,
+  "size": 74069,
+  "counts": {
+   "fixed": 18,
+   "failed": 22
+  },
+  "median_fixed_s": 23.411511182785034,
+  "wall_s": 537.4847288131714,
+  "false": []
+ },
+ "gzip (GNU gzip -6) | 3 flips": {
+  "done": true,
+  "n": 20,
+  "size": 74069,
+  "counts": {
+   "fixed": 4,
+   "failed": 15,
+   "refused": 1
+  },
+  "median_fixed_s": 57.034497022628784,
+  "wall_s": 370.11259603500366,
+  "false": []
+ },
+ "gzip (GNU gzip -6) | 4 flips": {
+  "done": true,
+  "n": 10,
+  "size": 74069,
+  "counts": {
+   "failed": 10
+  },
+  "median_fixed_s": null,
+  "wall_s": 349.5761535167694,
+  "false": []
+ },
+ "gzip (GNU gzip -6) | 8-bit burst": {
+  "done": true,
+  "n": 40,
+  "size": 74069,
+  "counts": {
+   "fixed": 37,
+   "failed": 3
+  },
+  "median_fixed_s": 12.838903903961182,
+  "wall_s": 196.63199830055237,
+  "false": []
+ },
+ "gzip (GNU gzip -6) | byte swap": {
+  "done": true,
+  "n": 100,
+  "size": 74069,
+  "counts": {
+   "fixed": 98,
+   "failed": 2
+  },
+  "median_fixed_s": 0.11323213577270508,
+  "wall_s": 20.89504098892212,
+  "false": []
+ },
+ "gzip (Python zlib) | 1 flip": {
+  "done": true,
+  "n": 200,
+  "size": 74050,
+  "counts": {
+   "fixed": 200
+  },
+  "median_fixed_s": 0.1591796875,
+  "wall_s": 12.31089472770691,
+  "false": []
+ },
+ "gzip (Python zlib) | 2 flips": {
+  "done": true,
+  "n": 30,
+  "size": 74050,
+  "counts": {
+   "fixed": 17,
+   "failed": 13
+  },
+  "median_fixed_s": 16.96577215194702,
+  "wall_s": 419.1727557182312,
+  "false": []
+ },
+ "gzip (Python zlib) | 3 flips": {
+  "done": true,
+  "n": 10,
+  "size": 74050,
+  "counts": {
+   "failed": 8,
+   "fixed": 2
+  },
+  "median_fixed_s": 37.15263772010803,
+  "wall_s": 152.0314245223999,
+  "false": []
+ },
+ "gzip (Python zlib) | 8-bit burst": {
+  "done": true,
+  "n": 20,
+  "size": 74050,
+  "counts": {
+   "fixed": 19,
+   "failed": 1
+  },
+  "median_fixed_s": 11.942204475402832,
+  "wall_s": 192.55353808403015,
+  "false": []
+ },
+ "gzip (Python zlib) | byte swap": {
+  "done": true,
+  "n": 50,
+  "size": 74050,
+  "counts": {
+   "fixed": 46,
+   "failed": 4
+  },
+  "median_fixed_s": 0.14747142791748047,
+  "wall_s": 150.76289796829224,
+  "false": []
+ },
+ "zip (Info-ZIP) | 1 flip": {
+  "done": true,
+  "n": 300,
+  "size": 71392,
+  "counts": {
+   "fixed": 268,
+   "refused": 7,
+   "undetected": 23,
+   "failed": 2
+  },
+  "median_fixed_s": 0.008044719696044922,
+  "wall_s": 4.118061542510986,
+  "false": []
+ },
+ "zip (Info-ZIP) | 2 flips": {
+  "done": true,
+  "n": 100,
+  "size": 71392,
+  "counts": {
+   "fixed": 80,
+   "refused": 2,
+   "partly fixed, undetectable flip left": 16,
+   "failed": 2
+  },
+  "median_fixed_s": 0.02429342269897461,
+  "wall_s": 12.924164772033691,
+  "false": []
+ },
+ "zip (Info-ZIP) | 3 flips": {
+  "done": true,
+  "n": 60,
+  "size": 71392,
+  "counts": {
+   "fixed": 42,
+   "refused": 3,
+   "partly fixed, undetectable flip left": 13,
+   "failed": 2
+  },
+  "median_fixed_s": 0.031232118606567383,
+  "wall_s": 136.6432662010193,
+  "false": []
+ },
+ "zip (Info-ZIP) | 4 flips": {
+  "done": true,
+  "n": 60,
+  "size": 71392,
+  "counts": {
+   "fixed": 37,
+   "refused": 3,
+   "partly fixed, undetectable flip left": 14,
+   "failed": 6
+  },
+  "median_fixed_s": 0.056128501892089844,
+  "wall_s": 260.6765284538269,
+  "false": []
+ },
+ "zip (Info-ZIP) | 8-bit burst": {
+  "done": true,
+  "n": 60,
+  "size": 71392,
+  "counts": {
+   "fixed": 40,
+   "refused": 1,
+   "undetected": 3,
+   "failed": 14,
+   "partly fixed, undetectable flip left": 2
+  },
+  "median_fixed_s": 0.25570154190063477,
+  "wall_s": 275.143958568573,
+  "false": []
+ },
+ "zip (Info-ZIP) | byte swap": {
+  "done": true,
+  "n": 60,
+  "size": 71392,
+  "counts": {
+   "fixed": 42,
+   "refused": 2,
+   "undetected": 2,
+   "failed": 14
+  },
+  "median_fixed_s": 0.008806228637695312,
+  "wall_s": 322.133207321167,
+  "false": []
+ },
+ "xz (xz -6) | 1 flip": {
+  "done": true,
+  "n": 40,
+  "size": 34996,
+  "counts": {
+   "fixed": 40
+  },
+  "median_fixed_s": 3.6603879928588867,
+  "wall_s": 45.948330879211426,
+  "false": []
+ },
+ "xz (xz -6) | 2 flips": {
+  "done": true,
+  "n": 12,
+  "size": 34996,
+  "counts": {
+   "failed": 12
+  },
+  "median_fixed_s": null,
+  "wall_s": 17.030789613723755,
+  "false": []
+ },
+ "xz (xz -6) | 8-bit burst": {
+  "done": true,
+  "n": 15,
+  "size": 34996,
+  "counts": {
+   "failed": 15
+  },
+  "median_fixed_s": null,
+  "wall_s": 26.226205110549927,
+  "false": []
+ },
+ "xz (xz -6) | byte swap": {
+  "done": true,
+  "n": 15,
+  "size": 34996,
+  "counts": {
+   "failed": 15
+  },
+  "median_fixed_s": null,
+  "wall_s": 30.56577205657959,
+  "false": []
+ },
+ "zstd (zstd -3) | 1 flip": {
+  "done": true,
+  "n": 40,
+  "size": 42525,
+  "counts": {
+   "fixed": 18,
+   "failed": 22
+  },
+  "median_fixed_s": 11.601512670516968,
+  "wall_s": 70.74607920646667,
+  "false": []
+ },
+ "zstd (zstd -3) | 2 flips": {
+  "done": true,
+  "n": 12,
+  "size": 42525,
+  "counts": {
+   "failed": 12
+  },
+  "median_fixed_s": null,
+  "wall_s": 25.766714334487915,
+  "false": []
+ },
+ "zstd (zstd -3) | 8-bit burst": {
+  "done": true,
+  "n": 15,
+  "size": 42525,
+  "counts": {
+   "failed": 15
+  },
+  "median_fixed_s": null,
+  "wall_s": 49.442711353302,
+  "false": []
+ },
+ "zstd (zstd -3) | byte swap": {
+  "done": true,
+  "n": 15,
+  "size": 42525,
+  "counts": {
+   "failed": 15
+  },
+  "median_fixed_s": null,
+  "wall_s": 64.42578959465027,
+  "false": []
+ },
+ "zip (Python zipfile) | 1 flip": {
+  "done": true,
+  "n": 200,
+  "size": 86519,
+  "counts": {
+   "fixed": 199,
+   "undetected": 1
+  },
+  "median_fixed_s": 0.003592252731323242,
+  "wall_s": 1.7207775115966797,
+  "false": []
+ },
+ "zip (Python zipfile) | 2 flips": {
+  "done": true,
+  "n": 60,
+  "size": 86519,
+  "counts": {
+   "fixed": 46,
+   "failed": 14
+  },
+  "median_fixed_s": 0.006239891052246094,
+  "wall_s": 0.4889857769012451,
+  "false": []
+ },
+ "zip (Python zipfile) | 8-bit burst": {
+  "done": true,
+  "n": 40,
+  "size": 86519,
+  "counts": {
+   "failed": 34,
+   "fixed": 6
+  },
+  "median_fixed_s": 0.4492931365966797,
+  "wall_s": 122.72538471221924,
+  "false": []
+ },
+ "zip (Python zipfile) | byte swap": {
+  "done": true,
+  "n": 40,
+  "size": 86519,
+  "counts": {
+   "failed": 28,
+   "fixed": 12
+  },
+  "median_fixed_s": 0.006821393966674805,
+  "wall_s": 53.23154282569885,
+  "false": []
+ },
+ "png (Pillow) | 1 flip": {
+  "done": true,
+  "n": 500,
+  "size": 337048,
+  "counts": {
+   "fixed": 500
+  },
+  "median_fixed_s": 0.1866590976715088,
+  "wall_s": 31.089725255966187,
+  "false": []
+ },
+ "png (Pillow) | 2 flips": {
+  "done": true,
+  "n": 200,
+  "size": 337048,
+  "counts": {
+   "fixed": 200
+  },
+  "median_fixed_s": 5.205676555633545,
+  "wall_s": 291.6867763996124,
+  "false": []
+ },
+ "png (Pillow) | 3 flips": {
+  "done": true,
+  "n": 200,
+  "size": 337048,
+  "counts": {
+   "fixed": 193,
+   "failed": 7
+  },
+  "median_fixed_s": 7.030925035476685,
+  "wall_s": 636.1319224834442,
+  "false": []
+ },
+ "png (Pillow) | 4 flips": {
+  "done": true,
+  "n": 200,
+  "size": 337048,
+  "counts": {
+   "fixed": 150,
+   "failed": 50
+  },
+  "median_fixed_s": 15.197761297225952,
+  "wall_s": 821.2440354824066,
+  "false": []
+ },
+ "png (Pillow) | 8-bit burst": {
+  "done": true,
+  "n": 100,
+  "size": 337048,
+  "counts": {
+   "fixed": 99,
+   "refused": 1
+  },
+  "median_fixed_s": 0.19645071029663086,
+  "wall_s": 6.749035835266113,
+  "false": []
+ },
+ "png (Pillow) | byte swap": {
+  "done": true,
+  "n": 100,
+  "size": 337048,
+  "counts": {
+   "fixed": 95,
+   "refused": 5
+  },
+  "median_fixed_s": 0.18210506439208984,
+  "wall_s": 5.699286222457886,
+  "false": []
+ },
+ "png (ffmpeg) | 1 flip": {
+  "done": true,
+  "n": 300,
+  "size": 106840,
+  "counts": {
+   "fixed": 300
+  },
+  "median_fixed_s": 0.00904393196105957,
+  "wall_s": 1.009293556213379,
+  "false": []
+ },
+ "png (ffmpeg) | 2 flips": {
+  "done": true,
+  "n": 150,
+  "size": 106840,
+  "counts": {
+   "fixed": 150
+  },
+  "median_fixed_s": 0.010601520538330078,
+  "wall_s": 0.5884702205657959,
+  "false": []
+ },
+ "png (ffmpeg) | 3 flips": {
+  "done": true,
+  "n": 150,
+  "size": 106840,
+  "counts": {
+   "fixed": 150
+  },
+  "median_fixed_s": 0.01209712028503418,
+  "wall_s": 0.6545925140380859,
+  "false": []
+ },
+ "png (ffmpeg) | 4 flips": {
+  "done": true,
+  "n": 150,
+  "size": 106840,
+  "counts": {
+   "fixed": 148,
+   "failed": 2
+  },
+  "median_fixed_s": 0.014913797378540039,
+  "wall_s": 0.8354675769805908,
+  "false": []
+ },
+ "png (ffmpeg) | 8-bit burst": {
+  "done": true,
+  "n": 60,
+  "size": 106840,
+  "counts": {
+   "fixed": 60
+  },
+  "median_fixed_s": 0.010082006454467773,
+  "wall_s": 0.251018762588501,
+  "false": []
+ },
+ "png (ffmpeg) | byte swap": {
+  "done": true,
+  "n": 60,
+  "size": 106840,
+  "counts": {
+   "fixed": 58,
+   "refused": 2
+  },
+  "median_fixed_s": 0.010835647583007812,
+  "wall_s": 0.24269843101501465,
+  "false": []
+ }
+}

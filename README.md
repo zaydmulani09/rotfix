@@ -106,8 +106,7 @@ When it cannot prove a fix, rotfix says so, exits with status 1 or 2, writes
 no repaired file, and saves what it can vouch for:
 
 ```
-$ rotfix -t 600 t3.tar.gz
-...
+$ rotfix -q -j 1 -t 600 -o o3.tar.gz t3.tar.gz
 t3.tar.gz: not repairable (85.05s)
   wrote the first 140761600 bytes of output, up to the first damage that could be located, to t3.salvage.tar
 ```
@@ -180,12 +179,14 @@ of each entry with the same deflate engine against the stored CRC and size.
 
 ### PNG
 
-Every chunk has its own CRC-32 over its type and data, so a flip in a chunk is
-found by solving a small GF(2) system directly: the CRC difference pins down
-the bit position to a handful of candidates, each checked by decoding. IDAT
-data is also checked through the zlib stream (Adler-32, the exact raw size
-from IHDR, and valid filter bytes on every row). Damaged length fields and
-signatures are rebuilt from structure.
+Every chunk has its own CRC-32 over its type and data, so damage in a chunk is
+found by solving a small GF(2) system directly. Any error that fits in 32
+consecutive bits is determined by the CRC difference at each position, so
+rotfix keeps the positions where the solution is short (a single flip, a
+pair, a burst or a swap of up to 16 bits) and checks each candidate by
+decoding. IDAT data is also checked through the zlib stream (Adler-32, the
+exact raw size from IHDR, and valid filter bytes on every row). Damaged length
+fields and signatures are rebuilt from structure.
 
 ### xz
 
@@ -212,7 +213,69 @@ member boundary for tarballs), to `FILE.salvage.tar` or similar.
 
 ## Measured results
 
-RESULTS_TABLE
+Produced by `python3 bench/run.py` and `python3 bench/table.py` (4,134 trials in
+total). The test files are built by the script from the machine's own
+`/usr/include` and Python sources: a tarball compressed with GNU gzip -6 and
+with Python's zlib, zip files written by Info-ZIP `zip` and by Python's
+`zipfile` (which stores without compression by default), a 1024x768 PNG from
+Pillow (6 IDAT chunks), a 1280x720 PNG from ffmpeg (26 IDAT chunks), and the
+tarball as .xz and .zst. Each trial corrupts a fresh copy with a seeded random
+generator and runs `rotfix -j 1` with a time limit of 120 s (300 s for two
+flips in gzip, 180 s for three or four). "Repaired exactly" means the output's
+sha256 equals the original file's. "Wrong output" counts every time rotfix
+wrote a file that did not match: it is zero in every row. "Damage not
+detectable" means at least one flip landed in a byte that no checksum or
+second copy covers, so the file could not be told apart from a valid one
+(rotfix fixed the rest). Times are wall clock on a shared 4-core Linux box
+that was running other jobs at the same time.
+
+| file | damage | trials | repaired exactly | refused or not repairable | damage not detectable | wrong output | median time when repaired |
+|---|---|---|---|---|---|---|---|
+| gzip (GNU gzip -6) (74 kB) | 1 flip | 300 | 300 (100%) | 0 | 0 | 0 | 0.14 s |
+| gzip (GNU gzip -6) (74 kB) | 2 flips | 40 | 18 (45%) | 22 | 0 | 0 | 23 s |
+| gzip (GNU gzip -6) (74 kB) | 3 flips | 20 | 4 (20%) | 16 | 0 | 0 | 57 s |
+| gzip (GNU gzip -6) (74 kB) | 4 flips | 10 | 0 (0%) | 10 | 0 | 0 | - |
+| gzip (GNU gzip -6) (74 kB) | 8-bit burst | 40 | 37 (92%) | 3 | 0 | 0 | 13 s |
+| gzip (GNU gzip -6) (74 kB) | byte swap | 100 | 98 (98%) | 2 | 0 | 0 | 0.11 s |
+| gzip (Python zlib) (74 kB) | 1 flip | 200 | 200 (100%) | 0 | 0 | 0 | 0.16 s |
+| gzip (Python zlib) (74 kB) | 2 flips | 30 | 17 (57%) | 13 | 0 | 0 | 17 s |
+| gzip (Python zlib) (74 kB) | 3 flips | 10 | 2 (20%) | 8 | 0 | 0 | 37 s |
+| gzip (Python zlib) (74 kB) | 8-bit burst | 20 | 19 (95%) | 1 | 0 | 0 | 12 s |
+| gzip (Python zlib) (74 kB) | byte swap | 50 | 46 (92%) | 4 | 0 | 0 | 0.15 s |
+| zip (Info-ZIP) (71 kB) | 1 flip | 300 | 268 (89%) | 9 | 23 | 0 | 0.01 s |
+| zip (Info-ZIP) (71 kB) | 2 flips | 100 | 80 (80%) | 4 | 16 | 0 | 0.02 s |
+| zip (Info-ZIP) (71 kB) | 3 flips | 60 | 42 (70%) | 5 | 13 | 0 | 0.03 s |
+| zip (Info-ZIP) (71 kB) | 4 flips | 60 | 37 (62%) | 9 | 14 | 0 | 0.06 s |
+| zip (Info-ZIP) (71 kB) | 8-bit burst | 60 | 40 (67%) | 15 | 5 | 0 | 0.26 s |
+| zip (Info-ZIP) (71 kB) | byte swap | 60 | 42 (70%) | 16 | 2 | 0 | 0.01 s |
+| zip (Python zipfile) (86 kB) | 1 flip | 200 | 199 (100%) | 0 | 1 | 0 | 0.00 s |
+| zip (Python zipfile) (86 kB) | 2 flips | 60 | 46 (77%) | 14 | 0 | 0 | 0.01 s |
+| zip (Python zipfile) (86 kB) | 8-bit burst | 40 | 6 (15%) | 34 | 0 | 0 | 0.45 s |
+| zip (Python zipfile) (86 kB) | byte swap | 40 | 12 (30%) | 28 | 0 | 0 | 0.01 s |
+| png (Pillow) (337 kB) | 1 flip | 500 | 500 (100%) | 0 | 0 | 0 | 0.19 s |
+| png (Pillow) (337 kB) | 2 flips | 200 | 200 (100%) | 0 | 0 | 0 | 5.21 s |
+| png (Pillow) (337 kB) | 3 flips | 200 | 193 (96%) | 7 | 0 | 0 | 7.03 s |
+| png (Pillow) (337 kB) | 4 flips | 200 | 150 (75%) | 50 | 0 | 0 | 15 s |
+| png (Pillow) (337 kB) | 8-bit burst | 100 | 99 (99%) | 1 | 0 | 0 | 0.20 s |
+| png (Pillow) (337 kB) | byte swap | 100 | 95 (95%) | 5 | 0 | 0 | 0.18 s |
+| png (ffmpeg) (106 kB) | 1 flip | 300 | 300 (100%) | 0 | 0 | 0 | 0.01 s |
+| png (ffmpeg) (106 kB) | 2 flips | 150 | 150 (100%) | 0 | 0 | 0 | 0.01 s |
+| png (ffmpeg) (106 kB) | 3 flips | 150 | 150 (100%) | 0 | 0 | 0 | 0.01 s |
+| png (ffmpeg) (106 kB) | 4 flips | 150 | 148 (99%) | 2 | 0 | 0 | 0.01 s |
+| png (ffmpeg) (106 kB) | 8-bit burst | 60 | 60 (100%) | 0 | 0 | 0 | 0.01 s |
+| png (ffmpeg) (106 kB) | byte swap | 60 | 58 (97%) | 2 | 0 | 0 | 0.01 s |
+| xz (xz -6) (34 kB) | 1 flip | 40 | 40 (100%) | 0 | 0 | 0 | 3.66 s |
+| xz (xz -6) (34 kB) | 2 flips | 12 | 0 (0%) | 12 | 0 | 0 | - |
+| xz (xz -6) (34 kB) | 8-bit burst | 15 | 0 (0%) | 15 | 0 | 0 | - |
+| xz (xz -6) (34 kB) | byte swap | 15 | 0 (0%) | 15 | 0 | 0 | - |
+| zstd (zstd -3) (42 kB) | 1 flip | 40 | 18 (45%) | 22 | 0 | 0 | 12 s |
+| zstd (zstd -3) (42 kB) | 2 flips | 12 | 0 (0%) | 12 | 0 | 0 | - |
+| zstd (zstd -3) (42 kB) | 8-bit burst | 15 | 0 (0%) | 15 | 0 | 0 | - |
+| zstd (zstd -3) (42 kB) | byte swap | 15 | 0 (0%) | 15 | 0 | 0 | - |
+
+The 50 MB case from the demo: one random flip in the 54,127,762 byte
+tarball is repaired in 7 to 14 seconds. Three random flips in that file were
+refused in all six seeds I tried (see Limits for why).
 
 ## Limits
 
@@ -223,29 +286,31 @@ RESULTS_TABLE
   (encoder habits, tar headers, decoder failures), which works when each
   error leaves a trace. A flip that changes one literal into another
   plausible literal leaves no trace; if two such flips are present, rotfix
-  cannot locate them and refuses. In the benchmark this is why the success
-  rate drops from 100% at one flip to under half at two.
-- **Refusing is the point.** Every number below comes with a false-fix count,
-  which is the number of times rotfix wrote a file whose sha256 differed from
+  cannot locate them and refuses. In the benchmark this is why the gzip
+  success rate drops from 100% at one flip to about half at two and a fifth
+  at three, and why four flips in gzip were never repaired.
+- **Refusing is the point.** Every row of the table above has a wrong-output
+  count, which is the number of times rotfix wrote a file whose sha256 differed from
   the original. During development the benchmark did catch false fixes: two
   different bit patterns can decode to the same bytes (a copy from a farther
   position with the same content), and zip metadata copies were sometimes
   resolved in the wrong direction. Those are now detected (gzip and zlib at
   levels 4 to 9 always use the closest match, so a repair that skips a closer
   one is rejected) or refused (zip copies that disagree with no evidence for
-  either side). The final run below has zero.
+  either side). The final run has zero.
 - **Undetectable damage.** Some bytes are not covered by any checksum or
   second copy: zip external attributes, "version made by", the access time in
   a local extended timestamp, most of the gzip header (mtime, OS, the
-  original file name). A flip there is invisible to
-  rotfix and to unzip/gunzip alike, so rotfix reports the file as clean.
+  original file name). A flip there is invisible to rotfix and to
+  unzip/gunzip alike, so rotfix reports the file as clean.
 - **zstd.** The frame checksum is 32 bits of XXH64, which is not linear. When
   a flip makes decoding fail, the failing block bounds the search. When it
-  does not (about two thirds of random flips in my tests), there is no way to
-  locate it short of trying every position with a full decode, which rotfix
-  only does for small frames.
+  does not, there is no way to locate it short of trying every position with
+  a full decode, which rotfix only does for small frames. In the benchmark
+  45% of single flips were repaired and none of the multi-bit cases.
 - **xz.** Compressed data is searched by brute force per LZMA2 chunk, with
-  decoder snapshots. It works but costs seconds to minutes per error.
+  decoder snapshots. Single flips work (40 of 40, a few seconds each). Two
+  flips, bursts and byte swaps are not searched and are refused.
 - **bzip2** is detected but not repaired. bzip2 has a CRC per 900 kB block and
   a combined CRC, but a flip inside the Huffman/MTF/BWT pipeline gives no
   location hint and each candidate needs an inverse BWT of the whole block.
@@ -253,11 +318,15 @@ RESULTS_TABLE
 - **Time.** Single flips take well under a second on small files and a few
   seconds on 50 MB files. Multi-error searches on large files can take
   minutes; the default limit is 900 seconds (`-t`).
-- **Encoders.** The encoder-habit checks are tuned on GNU gzip, zlib (and
-  everything built on it: Python, Info-ZIP, libpng, Pillow, ffmpeg) and turn
-  themselves off when a stream does not follow them. Streams from other
-  deflate encoders (7-Zip, zopfli, libdeflate) still get the CRC algebra but
-  fewer hints about where errors are.
+- **Stored zip entries** (no compression, Python's `zipfile` default) only
+  have the entry's CRC-32 to go on, with no decoder to double check a
+  candidate. rotfix only searches as wide as the CRC can safely cover, so
+  bursts and byte swaps in large stored entries are mostly refused.
+- **Encoders.** The encoder-habit checks are tuned on GNU gzip and zlib (and
+  what is built on zlib: Python, libpng, Pillow, ffmpeg), checked against
+  Info-ZIP output too, and turn themselves off when a stream does not follow
+  them. Streams from other deflate encoders (7-Zip, zopfli, libdeflate) still
+  get the CRC algebra but fewer hints about where errors are.
 
 ## Other tools
 
@@ -272,8 +341,8 @@ RESULTS_TABLE
   damaged central directory from the local headers. It does not touch
   damaged compressed data.
 - [crc-correction](https://docs.rs/crc-correction) is a Rust crate that
-  corrects single-bit errors in a buffer protected by a CRC-32. It works on
-  the protected bytes directly, so it cannot be used on compressed data whose
+  fixes small bit errors in a buffer covered by a CRC. It works on the
+  protected bytes directly, so it cannot be used on compressed data whose
   CRC covers the decompressed output.
 - Ralf Brown, [Reconstructing Corrupt DEFLATEd Files](https://dfrws.org/sites/default/files/session-files/2011_USA_paper-reconstructing_corrupt_deflated_files.pdf)
   (DFRWS 2011) recovers content from deflate streams that are missing their
@@ -288,7 +357,7 @@ and zstd, damage them in specific places (data, CRC field, ISIZE, header
 flags, dynamic Huffman header, stored blocks, multi-member gzip, zip
 local/central fields, PNG IHDR and lengths, xz headers, index and footer,
 zstd magic and checksum) and check that the repaired file is byte-identical
-to the original with `sha256`. The benchmark lives in `bench/run.py`.
+to the original. The benchmark lives in `bench/run.py`.
 
 ## License
 
