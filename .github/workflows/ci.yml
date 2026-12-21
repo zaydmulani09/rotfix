@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip xz-utils zstd python3-pil
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release -- --test-threads=2
+      - name: Smoke run on a corrupted file
+        run: |
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          tar cf - -C /usr/include . 2>/dev/null | head -c 3000000 > a.tar
+          gzip -6 -n -c a.tar > a.tar.gz
+          python3 -c "d=bytearray(open('a.tar.gz','rb').read()); d[len(d)//2]^=8; open('b.tar.gz','wb').write(d)"
+          $GITHUB_WORKSPACE/target/release/rotfix -o fixed.tar.gz b.tar.gz
+          cmp fixed.tar.gz a.tar.gz

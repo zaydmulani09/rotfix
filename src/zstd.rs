@@ -993,6 +993,7 @@ fn block_alone_inner(body: &[u8], ps: &[Patch], b: &BlockPos, ctx: &Ctx, work: &
 
 pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
     let mut rep = FileReport::new("zstd");
+    rep.salvage_raw = true;
     let mut buf = data.to_vec();
     let mut s = 0usize;
     let mut salvage: Vec<u8> = Vec::new();

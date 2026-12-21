@@ -230,18 +230,50 @@ impl<'a> Member<'a> {
     }
 
     fn first_bad_prefix(&self, d: &Decoded) -> usize {
-        match d.err {
-            Some(_) => {
-                let mut good = 0usize;
-                for b in &d.blocks {
-                    if b.end != u64::MAX {
-                        good = b.out_end as usize;
-                    }
+        let mut lim = d.out.len();
+        if d.err.is_some() {
+            let mut good = 0usize;
+            for b in &d.blocks {
+                if b.end != u64::MAX {
+                    good = b.out_start as usize;
                 }
-                good.saturating_sub(32768).max(0)
             }
-            None => 0,
+            lim = lim.min(good.saturating_sub(32768));
         }
+        if *self.inv.lock().unwrap() {
+            let out = &d.out;
+            let n = out.len();
+            for i in 0..d.toks.len() {
+                let x = d.toks.val[i];
+                if tok_kind(x) != KIND_COPY {
+                    continue;
+                }
+                let q = d.toks.out[i] as usize;
+                let l = copy_len(x) as usize;
+                let dd = copy_dist(x) as usize;
+                if l < 258 && q + l < n && out[q + l] == out[q + l - dd] {
+                    lim = lim.min(q.saturating_sub(65536));
+                    break;
+                }
+            }
+        }
+        if let Some(r) = *self.rule.lock().unwrap() {
+            for b in multi::flagged(&d.blocks, r) {
+                lim = lim.min(d.blocks[b].out_start as usize);
+            }
+        }
+        if crate::localize::looks_like_tar(&d.out[..lim.min(d.out.len())]) {
+            let (_, members) = crate::localize::tar_issues(&d.out[..lim]);
+            let mut cut = 0usize;
+            for (s, e) in members {
+                let end = s + (e - s + 511) / 512 * 512;
+                if end <= lim {
+                    cut = end;
+                }
+            }
+            lim = cut;
+        }
+        lim
     }
 
     fn eff_err(&self, d: &Decoded) -> Option<DecodeErr> {
@@ -355,6 +387,11 @@ impl<'a> Member<'a> {
                                     ctx.probe(bi - 1, sp, a, ft, &ps, &mut scratch)
                                 }
                             };
+                            if let Ok(tb) = std::env::var("ROTFIX_TRACE_BIT") {
+                                if tb.parse::<u64>().ok() == Some(p) && pat == 1 {
+                                    eprintln!("trace bit {}: {:?}", p, r);
+                                }
+                            }
                             if r != HOut::Reject {
                                 local.push((r, ps));
                             }
@@ -372,20 +409,44 @@ impl<'a> Member<'a> {
             }
         }
         drop(_live);
-        survivors.sort_by(|a, b| b.0.cmp(&a.0).then(weight(&a.1).cmp(&weight(&b.1))));
-        let mut cands: Vec<Vec<Patch>> = Vec::new();
-        for (_, ps) in survivors.iter() {
-            cands.push(ps.clone());
+        let dist_to_f = |ps: &Vec<Patch>| -> u64 {
+            let b = crate::inflate::patch_max_bit(ps);
+            f.abs_diff(b)
+        };
+        let mut scored: Vec<(usize, u8, u64, Vec<Patch>)> = Vec::new();
+        for (p, ps) in survivors.iter() {
+            scored.push((weight(ps), 0, u64::MAX - p, ps.clone()));
         }
-        cands.extend(full);
-        cands.sort_by(|a, b| weight(a).cmp(&weight(b)).then(a.cmp(b)));
+        for ps in full.into_iter() {
+            let dd = dist_to_f(&ps);
+            scored.push((weight(&ps), 1, dd, ps));
+        }
+        scored.sort();
+        let mut cands: Vec<Vec<Patch>> = scored.into_iter().map(|x| x.3).collect();
         let mut seen = std::collections::HashSet::new();
         cands.retain(|c| seen.insert(c.clone()));
-        cands.truncate(self.cfg.max_survivors * 4);
+        let per = (self.data.len() as u64).max(1);
+        let lim = ((400u64 << 20) / per).clamp(self.cfg.max_survivors as u64, 256) as usize;
+        cands.truncate(lim);
         ui::say(&format!("  {}{} candidates get past the failure point", self.label, cands.len()));
         let mut sols = Vec::new();
         let base_w = weight(basep);
-        for ps in cands.iter().take(self.cfg.max_survivors) {
+        {
+            let direct: Vec<Solution> = std::thread::scope(|sc| {
+                let th = self.cfg.threads.max(1);
+                let chunk = (cands.len() + th - 1) / th.max(1);
+                if chunk == 0 {
+                    return Vec::new();
+                }
+                let hs: Vec<_> = cands.chunks(chunk).map(|ch| sc.spawn(move || ch.iter().filter(|ps| weight(ps) - base_w <= budget).filter_map(|ps| self.verify(ps)).collect::<Vec<_>>())).collect();
+                hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            });
+            *self.trials.lock().unwrap() += cands.len() as f64 / 4294967296.0;
+            if !direct.is_empty() {
+                return direct;
+            }
+        }
+        for ps in cands.iter() {
             if self.out_of_time() {
                 break;
             }

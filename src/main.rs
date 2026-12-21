@@ -40,6 +40,17 @@ fn default_out(p: &Path, tag: &str) -> PathBuf {
     p.with_file_name(format!("{}.{}{}", stem, tag, ext))
 }
 
+fn raw_salvage_name(p: &Path) -> PathBuf {
+    let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let lower = name.to_lowercase();
+    for (ext, rep) in [(".tar.gz", ".salvage.tar"), (".tgz", ".salvage.tar"), (".tar.xz", ".salvage.tar"), (".tar.zst", ".salvage.tar"), (".gz", ".salvage"), (".xz", ".salvage"), (".zst", ".salvage")] {
+        if lower.ends_with(ext) {
+            return p.with_file_name(format!("{}{}", &name[..name.len() - ext.len()], rep));
+        }
+    }
+    p.with_file_name(format!("{}.salvage", name))
+}
+
 pub fn detect(data: &[u8], path: &Path) -> Option<&'static str> {
     let ext = path.to_string_lossy().to_lowercase();
     let near = |sig: &[u8]| -> bool {
@@ -226,10 +237,9 @@ fn main() {
             if salvage && !dry {
                 if let Some(s) = &rep.salvage {
                     if !s.is_empty() {
-                        let dest = default_out(&path, &rep.salvage_ext);
-                        let dest = PathBuf::from(format!("{}", dest.display()));
+                        let dest = if rep.salvage_raw { raw_salvage_name(&path) } else { default_out(&path, &rep.salvage_ext) };
                         if std::fs::write(&dest, s).is_ok() {
-                            println!("  salvaged {} bytes of good data to {}", s.len(), dest.display());
+                            println!("  wrote the {} bytes before the first damage to {}", s.len(), dest.display());
                         }
                     }
                 }

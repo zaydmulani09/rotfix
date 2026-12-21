@@ -218,6 +218,7 @@ fn fix_crc_region(cx: &mut Ctx, start: usize, len: usize, crc_at: usize, max_fli
 
 pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
     let mut rep = FileReport::new("xz");
+    rep.salvage_raw = true;
     let mut cx = Ctx { buf: data.to_vec(), fixes: Vec::new(), notes: Vec::new() };
     if cx.buf.len() < 32 {
         rep.status = Status::Failed;

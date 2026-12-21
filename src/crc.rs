@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(raw(&a), raw_from_crc(crc32(&a), n));
         assert_eq!(x8n(-3), xpow(-24));
         assert_eq!(mul(x8n(5), x8n(-5)), ONE);
-        assert_eq!(combine(crc32(&a[..10]), crc32(&a[10..]), (n - 10)), crc32(&a));
+        assert_eq!(combine(crc32(&a[..10]), crc32(&a[10..]), n - 10), crc32(&a));
         assert_eq!(mul(inverse(0x1234_5678), 0x1234_5678), ONE);
     }
 }

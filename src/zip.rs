@@ -276,10 +276,25 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
         let nl = c.name.len();
         let lname = cx.buf[lo + 30..lo + 30 + nl].to_vec();
         if lname != c.name {
+            let support = |nm: &[u8]| -> usize {
+                let parent = match nm[..nm.len().saturating_sub(1)].iter().rposition(|&b| b == b'/') {
+                    Some(k) => &nm[..=k],
+                    None => return 0,
+                };
+                cents.iter().filter(|o| o.off != c.off && o.name.starts_with(parent)).count()
+            };
+            let (sl, sc) = (support(&lname), support(&c.name));
             let pick_local = match unicode_name_crc(&c.extra) {
                 Some(v) => crc::crc32(&lname) == v,
-                None => !c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ') && lname.iter().all(|b| b.is_ascii_graphic() || *b == b' '),
+                None => {
+                    if sl != sc {
+                        sl > sc
+                    } else {
+                        !c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ') && lname.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+                    }
+                }
             };
+            let decided = unicode_name_crc(&c.extra).is_some() || sl != sc;
             let local_printable = lname.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
             let cent_printable = c.name.iter().all(|b| b.is_ascii_graphic() || *b == b' ');
             if pick_local {
@@ -291,7 +306,7 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
                     }
                 }
             } else if cent_printable || !local_printable {
-                if cent_printable && local_printable {
+                if cent_printable && local_printable && !decided {
                     cx.notes.push(format!("{}: the two copies of the file name differ and neither is checksummed; kept the central directory copy", name));
                     ambiguous = true;
                 }
@@ -318,6 +333,51 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             if alts.len() == 1 {
                 cx.set_u16(lo + 28, alts[0] as u16, &format!("{}: extra field length in local header", name));
                 lel = alts[0];
+            }
+        }
+        {
+            let lext = cx.buf[lo + 30 + nl..lo + 30 + nl + lel].to_vec();
+            let find_ut = |e: &[u8]| -> Option<(usize, u32)> {
+                let mut i = 0;
+                while i + 4 <= e.len() {
+                    let id = u16le(e, i);
+                    let l = u16le(e, i + 2) as usize;
+                    if id == 0x5455 && l >= 5 && i + 4 + l <= e.len() && e[i + 4] & 1 != 0 {
+                        return Some((i + 5, u32le(e, i + 5)));
+                    }
+                    i += 4 + l;
+                }
+                None
+            };
+            if let (Some((lpos, lt)), Some((cpos, ct))) = (find_ut(&lext), find_ut(&c.extra)) {
+                if lt != ct {
+                    let consistent = |t: u32| -> bool {
+                        let (tm, dt) = (c.time as u32, c.date as u32);
+                        let y = 1980 + (dt >> 9);
+                        let mo = (dt >> 5) & 15;
+                        let d = dt & 31;
+                        let days_from = |y: u32, m: u32, d: u32| -> i64 {
+                            let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+                            let era = y.div_euclid(400);
+                            let yoe = y - era * 400;
+                            let doy = (153 * m + 2) / 5 + d as i64 - 1;
+                            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+                            era * 146097 + doe - 719468
+                        };
+                        let naive = days_from(y, mo, d) * 86400 + ((tm >> 11) as i64) * 3600 + (((tm >> 5) & 63) as i64) * 60 + ((tm & 31) as i64) * 2;
+                        let diff = (t as i64 - naive).abs();
+                        diff <= 14 * 3600 + 2 && (diff % 900 <= 2 || diff % 900 >= 898)
+                    };
+                    let (lc, cc) = (consistent(lt), consistent(ct));
+                    if cc && !lc {
+                        cx.set_u32(lo + 30 + nl + lpos, ct, &format!("{}: timestamp in local extra field", name));
+                    } else if lc && !cc {
+                        cx.set_u32(c.off + 46 + nl + cpos, lt, &format!("{}: timestamp in central extra field", name));
+                    } else {
+                        cx.notes.push(format!("{}: the two extra-field timestamps differ and neither can be confirmed", name));
+                        ambiguous = true;
+                    }
+                }
             }
         }
         let flags = c.flags;

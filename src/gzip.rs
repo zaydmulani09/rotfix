@@ -124,6 +124,7 @@ fn header_variants(buf: &[u8], off: usize) -> (Vec<Patch>, Vec<Vec<Patch>>) {
 pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
     let mut buf = data.to_vec();
     let mut rep = FileReport::new("gzip");
+    rep.salvage_raw = true;
     let mut off = 0usize;
     let mut member = 0usize;
     let mut salvage: Vec<u8> = Vec::new();
