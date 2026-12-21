@@ -106,7 +106,7 @@ pub fn run(format: &str, data: &[u8], cfg: &Cfg) -> FileReport {
         _ => {
             let mut r = FileReport::new(format);
             r.status = Status::Failed;
-            r.notes.push(format!("format {} not supported", format));
+            r.notes.push(format!("format {} is detected but repair is not implemented (bzip2recover can split out the intact blocks)", format));
             r
         }
     }

@@ -45,7 +45,7 @@ pub fn uses_too_far(base: &Base) -> bool {
 
 fn maximal_score(base: &Base, data: &[u8], c: &crate::scan::Cand, until: usize, far3: bool) -> Option<u32> {
     let j = c.resync as usize;
-    if c.tok as usize > until {
+    if c.tok as usize > until + 3 {
         return None;
     }
     let quick = maximal_range(base, data, c, (j + 48).min(until.max(j) + 1024), far3)?;
@@ -82,6 +82,22 @@ fn maximal_range(base: &Base, data: &[u8], c: &crate::scan::Cand, last: usize, f
         }
     };
     let mut bad = 0u32;
+    for i in t.saturating_sub(8)..t {
+        let x = toks.val[i];
+        if crate::inflate::tok_kind(x) != crate::inflate::KIND_COPY {
+            continue;
+        }
+        let q = toks.out[i] as i64;
+        let l = crate::inflate::copy_len(x) as i64;
+        let d = crate::inflate::copy_dist(x) as i64;
+        if l < 258 && q + l >= a as i64 {
+            if let (Some(x1), Some(x2)) = (at(q + l), at(q + l - d)) {
+                if x1 == x2 {
+                    bad += 1;
+                }
+            }
+        }
+    }
     for i in j..last {
         let x = toks.val[i];
         if crate::inflate::tok_kind(x) != crate::inflate::KIND_COPY {
@@ -359,7 +375,7 @@ pub fn windows(base: &Base, max_bits: u64) -> Vec<Window> {
         }
         let t0 = v.saturating_sub(2048);
         let lo = toks.bit[t0] as u64;
-        let hi = if v + 1 < toks.len() { toks.bit[v + 1] as u64 } else { base.dec.end_bit };
+        let hi = if v + 4 < toks.len() { toks.bit[v + 4] as u64 } else { base.dec.end_bit };
         w.push(Window { lo, hi, need_delta: None, why: "match that the encoder would have extended", check: Check::Maximal(v) });
     }
     let an = text_anomalies(out, &ranges);
