@@ -133,3 +133,13 @@ pub fn debug(msg: &str) {
         eprintln!("[{:8.3}] {}", elapsed(), msg);
     }
 }
+
+static DEADLINE: OnceLock<Instant> = OnceLock::new();
+
+pub fn set_deadline(t: Instant) {
+    let _ = DEADLINE.set(t);
+}
+
+pub fn expired() -> bool {
+    DEADLINE.get().map(|d| Instant::now() > *d).unwrap_or(false)
+}

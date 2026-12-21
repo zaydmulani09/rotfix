@@ -171,6 +171,7 @@ fn main() {
     if cfg.deadline.is_none() {
         cfg.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(900));
     }
+    ui::set_deadline(cfg.deadline.unwrap());
     let file = match file {
         Some(f) => f,
         None => {

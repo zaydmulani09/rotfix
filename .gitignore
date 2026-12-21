@@ -4,3 +4,5 @@ target/
 /bench/out/
 /tmp/
 __pycache__/
+/bench/corpus/
+/bench/results*.json

@@ -210,7 +210,7 @@ impl<'a> Member<'a> {
     }
 
     pub fn out_of_time(&self) -> bool {
-        self.cfg.deadline.map(|d| std::time::Instant::now() > d).unwrap_or(false)
+        ui::expired() || self.cfg.deadline.map(|d| std::time::Instant::now() > d).unwrap_or(false)
     }
 
     fn search(&self, basep: &[Patch], d: Decoded, budget: usize, depth: usize) -> Vec<Solution> {
@@ -264,6 +264,9 @@ impl<'a> Member<'a> {
                     let s0 = lo + span * ti as u64 / threads as u64;
                     let s1 = lo + span * (ti as u64 + 1) / threads as u64;
                     for p in s0..s1 {
+                        if ui::expired() {
+                            break;
+                        }
                         for &pat in pats.iter() {
                             let mut ps = scan::patches_from_bits(p, pat);
                             for q in basep {
@@ -432,7 +435,7 @@ impl<'a> Member<'a> {
                 }
             }
             let (lo, hi) = if flagged.len() == 1 { (base.dec.blocks[flagged[0]].start, base.dec.blocks[flagged[0]].end) } else { (0, u64::MAX) };
-            let cfg = ScanCfg { threads: self.cfg.threads, burst: self.cfg.burst, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: self.cfg.burst, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false, min_burst: 1 };
             let total = scan::count_candidates(&base, &cfg);
             ui::say(&format!("  {}stream decodes but CRC/length mismatch (length off by {}); scanning {} single-error candidates", self.label, delta, ui::human(total)));
             let live = ui::live("CRC algebra scan", total);
@@ -454,9 +457,6 @@ impl<'a> Member<'a> {
                     ps.extend(c.patches.iter().cloned());
                     ps.extend(variants[id as usize].iter().cloned());
                     let ps = merge_patches(&ps);
-                    if weight(&ps) - base_w > budget {
-                        continue;
-                    }
                     if let Some(s) = self.verify(&ps) {
                         sols.push(s);
                     }
@@ -468,6 +468,34 @@ impl<'a> Member<'a> {
         }
         if budget < 2 {
             return sols;
+        }
+        if flagged.len() <= 1 && basep.is_empty() && self.cfg.burst < 8 {
+            let (lo, hi) = if flagged.len() == 1 { (base.dec.blocks[flagged[0]].start, base.dec.blocks[flagged[0]].end) } else { (0, u64::MAX) };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: 8, byteswap: false, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false, min_burst: 2 };
+            let total = scan::count_candidates(&base, &cfg);
+            if total <= 300_000_000 {
+                let mut targets = Targets::default();
+                targets.add(delta, t_main, 0, u64::MAX, 0);
+                ui::say(&format!("  {}no single-bit fix; scanning {} burst candidates (2 to 8 bits)", self.label, ui::human(total)));
+                let live = ui::live("burst scan", total);
+                let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None, pre: Some(&pre) };
+                ui::ui().compared.store(0, std::sync::atomic::Ordering::Relaxed);
+                let found = sc.run();
+                drop(live);
+                let cmp = ui::ui().compared.load(std::sync::atomic::Ordering::Relaxed) as f64;
+                *self.trials.lock().unwrap() += cmp / 4294967296.0;
+                for (c, _) in found.iter().take(64) {
+                    let mut ps = basep.to_vec();
+                    ps.extend(c.patches.iter().cloned());
+                    let ps = merge_patches(&ps);
+                    if let Some(s) = self.verify(&ps) {
+                        sols.push(s);
+                    }
+                }
+                if !sols.is_empty() {
+                    return sols;
+                }
+            }
         }
         let nm_first = |tok_lo: usize| -> Option<usize> {
             let toks = &base.dec.toks;
@@ -516,7 +544,7 @@ impl<'a> Member<'a> {
         let mut total = 0u64;
         for w in &merged {
             let wb = if w.hi - w.lo > 4096 { wburst_big } else { wburst };
-            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: false };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: false, min_burst: 1 };
             total += scan::count_candidates(&base, &cfg);
         }
         ui::say(&format!("  {}{} suspect region(s); collecting {} local candidates", self.label, merged.len(), ui::human(total)));
@@ -524,7 +552,7 @@ impl<'a> Member<'a> {
         let empty = Targets::default();
         for w in &merged {
             let wb = if w.hi - w.lo > 4096 { wburst_big } else { wburst };
-            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: true };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: true, min_burst: 1 };
             let nd = w.need_delta;
             let wpre = |bi: usize, dtok: i64, dl: i64| -> bool { pre(bi, dtok, dl) && nd.map(|x| x == dl).unwrap_or(true) };
             let sc = Scanner { base: &base, data: self.data, cfg, targets: &empty, keep: Some(&keep_all), pre: Some(&wpre) };
@@ -541,7 +569,7 @@ impl<'a> Member<'a> {
                                 let base = &base;
                                 let data = self.data;
                                 let chk = w.check;
-                                sc.spawn(move || ch.iter().filter_map(|c| crate::localize::passes(chk, base, data, c).map(|s| (s, c))).collect::<Vec<_>>())
+                                sc.spawn(move || ch.iter().filter_map(|c| if ui::expired() { None } else { crate::localize::passes(chk, base, data, c).map(|s| (s, c)) }).collect::<Vec<_>>())
                             })
                             .collect();
                         hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -636,10 +664,10 @@ impl<'a> Member<'a> {
                 targets.add(dg, e_before, 0, c.bit, id);
             }
         }
-        let est = targets.len() as f64 * scan::count_candidates(&base, &ScanCfg { threads: 1, burst: 1, byteswap: false, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false }) as f64 * 0.5 / 4294967296.0;
+        let est = targets.len() as f64 * scan::count_candidates(&base, &ScanCfg { threads: 1, burst: 1, byteswap: false, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false, min_burst: 1 }) as f64 * 0.5 / 4294967296.0;
         ui::debug(&format!("pair scan would add risk {:.4}", est));
         if !targets.is_empty() && need_blocks.len() <= 1 && est + *self.trials.lock().unwrap() <= self.cfg.accept_risk_multi {
-        let cfg = ScanCfg { threads: self.cfg.threads, burst: 1, byteswap: false, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false };
+        let cfg = ScanCfg { threads: self.cfg.threads, burst: 1, byteswap: false, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false, min_burst: 1 };
         let total = scan::count_candidates(&base, &cfg);
         ui::say(&format!("  {}trying {} local candidates against one more error anywhere ({} positions)", self.label, plan.len(), ui::human(total)));
         let live = ui::live("pair scan", total);

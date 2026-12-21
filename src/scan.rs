@@ -90,17 +90,22 @@ pub struct ScanCfg {
     pub lo_bit: u64,
     pub hi_bit: u64,
     pub defer: bool,
+    pub min_burst: u32,
 }
 
 impl Default for ScanCfg {
     fn default() -> Self {
-        ScanCfg { threads: 4, burst: 1, byteswap: true, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false }
+        ScanCfg { threads: 4, burst: 1, byteswap: true, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false, min_burst: 1 }
     }
 }
 
 pub fn patterns(burst: u32) -> Vec<u32> {
-    let mut v = vec![1u32];
-    for l in 2..=burst {
+    patterns_range(1, burst)
+}
+
+pub fn patterns_range(min: u32, burst: u32) -> Vec<u32> {
+    let mut v = if min <= 1 { vec![1u32] } else { Vec::new() };
+    for l in 2.max(min)..=burst {
         let mid = l - 2;
         for m in 0..(1u32 << mid) {
             v.push(1 | (m << 1) | (1 << (l - 1)));
@@ -143,7 +148,7 @@ pub fn patches_from_bits(start: u64, pattern: u32) -> Vec<Patch> {
 }
 
 pub fn count_candidates(base: &Base, cfg: &ScanCfg) -> u64 {
-    let np = patterns(cfg.burst).len() as u64;
+    let np = patterns_range(cfg.min_burst, cfg.burst).len() as u64;
     let mut total = 0u64;
     for b in &base.dec.blocks {
         let lo = b.start.max(cfg.lo_bit);
@@ -256,7 +261,7 @@ impl<'a> Scanner<'a> {
                     let mut local = Vec::new();
                     loop {
                         let bi = next.fetch_add(1, Ordering::Relaxed);
-                        if bi >= nb {
+                        if bi >= nb || crate::ui::expired() {
                             break;
                         }
                         self.scan_block(bi, &mut local);
@@ -293,7 +298,7 @@ impl<'a> Scanner<'a> {
         if hi <= lo || blk.end == u64::MAX {
             return;
         }
-        let pats = patterns(self.cfg.burst);
+        let pats = patterns_range(self.cfg.min_burst, self.cfg.burst);
         let toks = &base.dec.toks;
         let ts = blk.tok_start as usize;
         let te = blk.tok_end as usize;

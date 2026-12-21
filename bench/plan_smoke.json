@@ -1,0 +1,10 @@
+{
+ "gzip (GNU gzip -6)": {"1 flip": {"n": 4}, "2 flips": {"n": 4}, "8-bit burst": {"n": 4}, "byte swap": {"n": 4}},
+ "gzip (Python zlib)": {"1 flip": {"n": 4}, "2 flips": {"n": 4}},
+ "zip (Info-ZIP)": {"1 flip": {"n": 4}, "2 flips": {"n": 4}},
+ "zip (Python zipfile)": {"1 flip": {"n": 4}},
+ "png (Pillow)": {"1 flip": {"n": 4}, "3 flips": {"n": 4}},
+ "png (ffmpeg)": {"1 flip": {"n": 4}},
+ "xz (xz -6)": {"1 flip": {"n": 4}},
+ "zstd (zstd -3)": {"1 flip": {"n": 4}}
+}
