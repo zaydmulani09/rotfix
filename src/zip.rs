@@ -580,9 +580,30 @@ pub fn repair(data: &[u8], cfg: &Cfg) -> FileReport {
             ui::say(&format!("  {}: data does not match its CRC, searching", name));
             if method == 0 {
                 let s = crc::crc32(&body) ^ c.crc;
-                let mut sols = crcsolve::solve_window(ds, body.len(), s, 12, cfg.max_flips as u32);
-                if sols.is_empty() && cfg.max_flips >= 2 {
-                    sols = crcsolve::solve_two(ds, body.len(), s, 16);
+                let nbits = body.len() as f64 * 8.0;
+                let binom = |n: u64, k: u64| -> f64 { (0..k).fold(1.0, |a, i| a * (n - i) as f64 / (i + 1) as f64) };
+                let mut sols = Vec::new();
+                let mut risky = false;
+                for w in 1..=cfg.max_flips.max(1) as u64 {
+                    let patterns: f64 = (0..w).map(|k| binom(11, k)).sum();
+                    if nbits * patterns / 4294967296.0 > 0.01 {
+                        risky = true;
+                        break;
+                    }
+                    sols = crcsolve::solve_window(ds, body.len(), s, 12, w as u32);
+                    if !sols.is_empty() {
+                        break;
+                    }
+                }
+                if sols.is_empty() && !risky && cfg.max_flips >= 2 {
+                    if nbits * nbits / 2.0 / 4294967296.0 <= 0.01 {
+                        sols = crcsolve::solve_two(ds, body.len(), s, 16);
+                    } else {
+                        risky = true;
+                    }
+                }
+                if sols.is_empty() && risky {
+                    cx.notes.push(format!("{}: stored data too large to search further without risking a chance CRC match", name));
                 }
                 sols.sort_by_key(|x| crcsolve::weight(&x.patches));
                 if let Some(f) = crcsolve::crc_field_fix(0, s, cfg.max_flips.min(3) as u32) {
