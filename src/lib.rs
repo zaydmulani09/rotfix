@@ -14,3 +14,4 @@ pub mod scan;
 pub mod ui;
 pub mod xz;
 pub mod zip;
+pub mod zstd;
