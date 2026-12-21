@@ -448,7 +448,8 @@ impl<'a> Member<'a> {
         let mut seen = std::collections::HashSet::new();
         cands.retain(|c| seen.insert(c.clone()));
         let per = (self.data.len() as u64).max(1);
-        let lim = ((400u64 << 20) / per).clamp(self.cfg.max_survivors as u64, 256) as usize;
+        let lim = ((400u64 << 20) / per).clamp(self.cfg.max_survivors as u64, 65536) as usize;
+        let rlim = ((400u64 << 20) / per).clamp(self.cfg.max_survivors as u64, 256) as usize;
         cands.truncate(lim);
         ui::say(&format!("  {}{} candidates get past the failure point", self.label, cands.len()));
         let mut sols = Vec::new();
@@ -468,6 +469,7 @@ impl<'a> Member<'a> {
                 return direct;
             }
         }
+        cands.truncate(rlim);
         for ps in cands.iter() {
             if self.out_of_time() {
                 break;
