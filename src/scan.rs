@@ -89,11 +89,12 @@ pub struct ScanCfg {
     pub max_syms: usize,
     pub lo_bit: u64,
     pub hi_bit: u64,
+    pub defer: bool,
 }
 
 impl Default for ScanCfg {
     fn default() -> Self {
-        ScanCfg { threads: 4, burst: 1, byteswap: true, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX }
+        ScanCfg { threads: 4, burst: 1, byteswap: true, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false }
     }
 }
 
@@ -240,6 +241,7 @@ pub struct Scanner<'a> {
     pub cfg: ScanCfg,
     pub targets: &'a Targets,
     pub keep: Option<&'a (dyn Fn(&Cand) -> bool + Sync)>,
+    pub pre: Option<&'a (dyn Fn(usize, i64, i64) -> bool + Sync)>,
 }
 
 impl<'a> Scanner<'a> {
@@ -311,7 +313,9 @@ impl<'a> Scanner<'a> {
                 let ps = patches_from_bits(p, pat);
                 tested += 1;
                 if let Some(c) = self.header_cand(bi, &ps, p) {
-                    self.report(c, out);
+                    if self.pre.map(|f| f(bi, c.dtok, c.delta)).unwrap_or(true) {
+                        self.report(c, out);
+                    }
                 }
             }
             p += 1;
@@ -388,6 +392,17 @@ impl<'a> Scanner<'a> {
                         let a = toks.out[t] as i64;
                         let b = base.tok_out(tok as usize) as i64;
                         let delta = produced as i64 - (b - a);
+                        let dtok = ntok as i64 - (tok as i64 - t as i64);
+                        if let Some(f) = self.pre {
+                            if !f(bi, dtok, delta) {
+                                continue;
+                            }
+                        }
+                        if self.cfg.defer {
+                            let c = Cand { patches: ps.to_vec(), tok: t as u32, resync: tok, delta, dtok, e: 0, bit: p };
+                            out.push((c, Vec::new()));
+                            continue;
+                        }
                         if self.targets.want(delta) || self.keep.is_some() {
                             ctx.run(t, ps, self.cfg.max_syms, &mut scratch);
                             let wb = wtok[tok as usize - ts];
@@ -413,7 +428,12 @@ impl<'a> Scanner<'a> {
                             let a = toks.out[t] as i64;
                             let b = base.tok_out(tok as usize) as i64;
                             let delta = scratch.len() as i64 - (b - a);
-                            if self.targets.want(delta) || self.keep.is_some() {
+                            let dtok = ntok as i64 - (tok as i64 - t as i64);
+                            let okpre = self.pre.map(|f| f(bi, dtok, delta)).unwrap_or(true);
+                            if okpre && self.cfg.defer {
+                                let c = Cand { patches: ps.clone(), tok: t as u32, resync: tok, delta, dtok, e: 0, bit: p };
+                                out.push((c, Vec::new()));
+                            } else if okpre && (self.targets.want(delta) || self.keep.is_some()) {
                                 let wb = wtok[tok as usize - ts];
                                 let (d2, ef) = base.effect(t, tok as usize, &scratch, Some(wb), &mut sa);
                                 if !(d2 == 0 && ef == 0) {
@@ -451,4 +471,149 @@ impl<'a> Scanner<'a> {
         }
         Some(Cand { patches: ps.to_vec(), tok: ts as u32, resync: te as u32, delta, dtok: ntok as i64 - (te as i64 - ts as i64), e, bit })
     }
+}
+
+pub fn decode_huff_from(r: &Reader, lit: &Huff, dist: &Huff, start: u64, history: &[u8], out: &mut Vec<u8>, max_out: usize) -> Option<u64> {
+    let mut p = start;
+    let lim = r.len_bits();
+    let hl = history.len();
+    loop {
+        if p >= lim {
+            return None;
+        }
+        if out.len() > max_out {
+            return Some(u64::MAX);
+        }
+        let w = r.peek(p);
+        let (sym, l) = lit.decode(w)?;
+        if sym < 256 {
+            out.push(sym as u8);
+            p += l as u64;
+            continue;
+        }
+        if sym == 256 {
+            return Some(p + l as u64);
+        }
+        let li = (sym - 257) as usize;
+        if li >= 29 {
+            return None;
+        }
+        let mut w2 = w >> l;
+        let mut used = l;
+        let eb = LEN_EXTRA[li] as u32;
+        let len = LEN_BASE[li] as usize + (w2 & ((1 << eb) - 1)) as usize;
+        w2 >>= eb;
+        used += eb;
+        let (ds, dl) = dist.decode(w2)?;
+        if ds >= 30 {
+            return None;
+        }
+        w2 >>= dl;
+        used += dl;
+        let db = DIST_EXTRA[ds as usize] as u32;
+        let d = DIST_BASE[ds as usize] as usize + (w2 & ((1 << db) - 1)) as usize;
+        used += db;
+        if d > hl + out.len() {
+            return None;
+        }
+        for _ in 0..len {
+            let src = hl + out.len() - d;
+            let b = if src < hl { history[src] } else { out[src - hl] };
+            out.push(b);
+        }
+        p += used as u64;
+    }
+}
+
+pub fn local_decode(base: &Base, data: &[u8], t: usize, patches: &[Patch], want: usize) -> Option<Vec<u8>> {
+    let toks = &base.dec.toks;
+    let bi = base.dec.blocks.partition_point(|b| (b.tok_start as usize) <= t).saturating_sub(1);
+    let blk = &base.dec.blocks[bi];
+    let (lit, dist) = block_tables(blk)?;
+    let r = Reader::new(data, patches);
+    let a = toks.out[t] as usize;
+    let hist = &base.dec.out[..a];
+    let mut out = Vec::new();
+    let mut end = decode_huff_from(&r, &lit, &dist, toks.bit[t] as u64, hist, &mut out, want)?;
+    let mut last = blk.last;
+    while out.len() < want && end != u64::MAX {
+        if last {
+            break;
+        }
+        let (l2, hdr) = parse_header(&r, end).ok()?;
+        last = l2;
+        match hdr {
+            Header::Stored { len, data_start } => {
+                let b = (data_start >> 3) as usize;
+                if b + len as usize > data.len() {
+                    return None;
+                }
+                for k in 0..len as usize {
+                    out.push((r.peek((b + k) as u64 * 8) & 0xff) as u8);
+                }
+                end = data_start + len as u64 * 8;
+            }
+            Header::Huff { lit, dist, data_start, .. } => {
+                end = decode_huff_from(&r, &lit, &dist, data_start, hist, &mut out, want)?;
+            }
+        }
+    }
+    out.truncate(want);
+    Some(out)
+}
+
+pub fn fill_effects(base: &Base, data: &[u8], cands: &mut [Cand], threads: usize) {
+    if cands.is_empty() {
+        return;
+    }
+    let mut by: HashMap<i64, (usize, usize)> = HashMap::new();
+    for c in cands.iter() {
+        let e = by.entry(c.delta).or_insert((usize::MAX, 0));
+        e.0 = e.0.min(c.resync as usize);
+        e.1 = e.1.max(c.resync as usize);
+    }
+    let xs: HashMap<i64, (usize, Vec<u32>)> = by.iter().map(|(&d, &(lo, hi))| (d, (lo, base.x_range(d, lo, hi)))).collect();
+    let th = threads.max(1);
+    let chunk = (cands.len() + th - 1) / th;
+    std::thread::scope(|sc| {
+        for ch in cands.chunks_mut(chunk) {
+            let xs = &xs;
+            sc.spawn(move || {
+                let mut scratch = Vec::new();
+                let mut sa = Vec::new();
+                let mut cur_bi = usize::MAX;
+                let mut tabs: Option<(Huff, Huff)> = None;
+                for c in ch.iter_mut() {
+                    let t = c.tok as usize;
+                    let bi = base.dec.blocks.partition_point(|b| (b.tok_start as usize) <= t).saturating_sub(1);
+                    let blk = &base.dec.blocks[bi];
+                    let j = c.resync as usize;
+                    let region: Vec<u8>;
+                    if blk.btype == 0 || c.dtok != 0 && false {
+                        continue;
+                    }
+                    if bi != cur_bi {
+                        tabs = block_tables(blk);
+                        cur_bi = bi;
+                    }
+                    let (lit, dist) = match &tabs {
+                        Some(x) => (&x.0, &x.1),
+                        None => continue,
+                    };
+                    let ctx = ProbeCtx { data, old: &base.dec.out, toks: &base.dec.toks, blk, lit, dist, fail_bit: u64::MAX };
+                    match ctx.run(t, &c.patches, 4096, &mut scratch) {
+                        Probe::Resync { tok, .. } if tok as usize == j => {
+                            region = scratch.clone();
+                        }
+                        _ => continue,
+                    }
+                    let (lo, xv) = &xs[&c.delta];
+                    let x = xv[j - lo];
+                    let (d2, e) = base.effect_x(t, j, &region, None, Some(x), &mut sa);
+                    c.delta = d2;
+                    c.e = e;
+                }
+            });
+        }
+    });
 }

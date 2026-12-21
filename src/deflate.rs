@@ -2,6 +2,7 @@ use crate::base::Base;
 use crate::crc;
 use crate::hmode::{HCtx, HOut};
 use crate::inflate::*;
+use crate::multi;
 use crate::scan::{self, Cand, ScanCfg, Scanner, Targets};
 use crate::ui;
 
@@ -63,11 +64,12 @@ pub struct Cfg {
     pub max_survivors: usize,
     pub accept_risk: f64,
     pub max_out: usize,
+    pub max_window_bits: u64,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { max_flips: 4, threads: 4, burst: 1, window_burst: 6, max_survivors: 24, accept_risk: 0.05, max_out: 1 << 33 }
+        Cfg { max_flips: 4, threads: 4, burst: 1, window_burst: 6, max_survivors: 24, accept_risk: 0.05, max_out: 1 << 33, max_window_bits: 1 << 20 }
     }
 }
 
@@ -93,6 +95,13 @@ pub struct Member<'a> {
     pub cfg: Cfg,
     pub trials: std::sync::Mutex<f64>,
     pub label: String,
+    pub rule: std::sync::Mutex<Option<multi::Rule>>,
+    pub recursions: std::sync::atomic::AtomicUsize,
+    pub inv: std::sync::Mutex<bool>,
+}
+
+fn depth_hint(basep: &[Patch]) -> usize {
+    basep.len()
 }
 
 pub fn weight(ps: &[Patch]) -> usize {
@@ -109,11 +118,12 @@ fn len_ok(m: &Member, want: u64, got: u64) -> bool {
 
 impl<'a> Member<'a> {
     pub fn new(data: &'a [u8], expect: &'a dyn Expect, cfg: Cfg, label: &str) -> Self {
-        Member { data, expect, cfg, trials: std::sync::Mutex::new(0.0), label: label.to_string() }
+        Member { data, expect, cfg, trials: std::sync::Mutex::new(0.0), label: label.to_string(), rule: std::sync::Mutex::new(None), recursions: std::sync::atomic::AtomicUsize::new(0), inv: std::sync::Mutex::new(false) }
     }
 
     pub fn verify(&self, patches: &[Patch]) -> Option<Solution> {
-        let d = decode(self.data, 0, patches, &DecodeOpts { record: false, max_out: self.cfg.max_out });
+        let inv = *self.inv.lock().unwrap();
+        let d = decode(self.data, 0, patches, &DecodeOpts { record: inv, max_out: self.cfg.max_out });
         if d.err.is_some() {
             return None;
         }
@@ -121,6 +131,19 @@ impl<'a> Member<'a> {
         let c = crc::crc32(&d.out);
         let (ec, el) = self.expect.expect(end, patches)?;
         if c == ec && len_ok(self, el, d.out.len() as u64) {
+            if let Some(r) = *self.rule.lock().unwrap() {
+                if !multi::blocks_conform(&d.blocks, r) {
+                    ui::debug("verified by CRC but block symbol counts still off; rejecting");
+                    return None;
+                }
+            }
+            if inv {
+                let (_, bad, _) = crate::localize::dec_stats(&d);
+                if bad > 0 {
+                    ui::debug(&format!("verified by CRC but {} matches break the encoder's rules; rejecting", bad));
+                    return None;
+                }
+            }
             Some(Solution { patches: patches.to_vec(), weight: weight(patches), end_byte: end, crc: c, out_len: d.out.len() as u64 })
         } else {
             None
@@ -129,6 +152,13 @@ impl<'a> Member<'a> {
 
     pub fn solve(&self) -> Outcome {
         let d = decode(self.data, 0, &[], &DecodeOpts { record: true, max_out: self.cfg.max_out });
+        {
+            let (copies, bad, _) = crate::localize::dec_stats(&d);
+            let inv = copies > 200 && bad * 200 <= copies;
+            *self.inv.lock().unwrap() = inv;
+            *self.rule.lock().unwrap() = multi::fingerprint(&d.blocks);
+            ui::debug(&format!("copies {} encoder-rule violations {} -> enforce {}", copies, bad, inv));
+        }
         if d.err.is_none() {
             let end = ((d.end_bit + 7) / 8) as usize;
             if let Some((ec, el)) = self.expect.expect(end, &[]) {
@@ -320,28 +350,26 @@ impl<'a> Member<'a> {
         if self.expect.trailer() {
             let dl = (el.wrapping_sub(n) & 0xffff_ffff) as u32;
             let cd = ccrc ^ ec;
-            if (cd.count_ones() as usize) + (dl.count_ones() as usize).min(64) <= budget && dl == 0 && cd != 0 {
+            if dl == 0 && cd != 0 && (cd.count_ones() as usize) <= budget.min(3) {
                 let mut ps = basep.to_vec();
                 for i in 0..32 {
                     if cd & (1 << i) != 0 {
                         ps.push(Patch { byte: end + i / 8, xor: 1 << (i % 8) });
                     }
                 }
-                let ps = merge_patches(&ps);
-                if let Some(s) = self.verify(&ps) {
+                if let Some(s) = self.verify(&merge_patches(&ps)) {
                     sols.push(s);
                 }
             }
             let ld = ((n & 0xffff_ffff) as u32) ^ (el as u32);
-            if cd == 0 && ld != 0 && (ld.count_ones() as usize) <= budget {
+            if cd == 0 && ld != 0 && (ld.count_ones() as usize) <= budget.min(3) {
                 let mut ps = basep.to_vec();
                 for i in 0..32 {
                     if ld & (1 << i) != 0 {
                         ps.push(Patch { byte: end + 4 + i / 8, xor: 1 << (i % 8) });
                     }
                 }
-                let ps = merge_patches(&ps);
-                if let Some(s) = self.verify(&ps) {
+                if let Some(s) = self.verify(&merge_patches(&ps)) {
                     sols.push(s);
                 }
             }
@@ -350,65 +378,318 @@ impl<'a> Member<'a> {
             }
         }
         let delta: i64 = if self.expect.len_mod32() { (el as u32).wrapping_sub(n as u32) as i32 as i64 } else { el as i64 - n as i64 };
-        ui::debug("base start");
+        if delta.abs() >= (1 << 24) {
+            return sols;
+        }
+        let rule = *self.rule.lock().unwrap();
+        let flagged = rule.map(|r| multi::flagged(&d.blocks, r)).unwrap_or_default();
+        let counts: Vec<i64> = d.blocks.iter().map(|b| (b.tok_end - b.tok_start) as i64).collect();
+        let lastflags: Vec<bool> = d.blocks.iter().map(|b| b.last || b.btype == 0).collect();
+        let pre = move |bi: usize, dtok: i64, _delta: i64| -> bool {
+            match rule {
+                Some(r) => lastflags[bi] || multi::rule_ok(r, counts[bi] + dtok),
+                None => true,
+            }
+        };
+        if let Some(r) = rule {
+            ui::debug(&format!("encoder fingerprint {:?}, {} block(s) with a wrong symbol count", r, flagged.len()));
+            if !flagged.is_empty() {
+                ui::say(&format!("  {}{} deflate block(s) have the wrong symbol count for this encoder; errors are inside them", self.label, flagged.len()));
+            }
+        }
         let mut base = Base::new(d);
-        ui::debug("base done");
-        let mut targets = Targets::default();
         let fdata = base.fraw;
         let tgt = |c: u32, nlen: i64| -> u32 { crc::raw_from_crc(c, nlen.max(0) as u64) ^ fdata };
-        if delta.abs() < (1 << 24) {
-            targets.add(delta, tgt(ec, n as i64 + delta), 0, u64::MAX, 0);
+        let t_main = tgt(ec, n as i64 + delta);
+        if delta != 0 {
+            base.build_x(delta);
         }
         let mut variants: Vec<Vec<Patch>> = vec![Vec::new()];
-        if self.expect.trailer() && budget >= 2 {
-            for i in 0..32u32 {
-                let id = variants.len() as u32;
-                variants.push(vec![Patch { byte: end + (i / 8) as usize, xor: 1 << (i % 8) }]);
-                if delta.abs() < (1 << 24) {
+        if flagged.len() <= 1 {
+            let mut targets = Targets::default();
+            targets.add(delta, t_main, 0, u64::MAX, 0);
+            if self.expect.trailer() && budget >= 2 {
+                for i in 0..32u32 {
+                    let id = variants.len() as u32;
+                    variants.push(vec![Patch { byte: end + (i / 8) as usize, xor: 1 << (i % 8) }]);
                     targets.add(delta, tgt(ec ^ (1 << i), n as i64 + delta), 0, u64::MAX, id);
                 }
+            }
+            let (lo, hi) = if flagged.len() == 1 { (base.dec.blocks[flagged[0]].start, base.dec.blocks[flagged[0]].end) } else { (0, u64::MAX) };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: self.cfg.burst, byteswap: true, max_syms: 4096, lo_bit: lo, hi_bit: hi, defer: false };
+            let total = scan::count_candidates(&base, &cfg);
+            ui::say(&format!("  {}stream decodes but CRC/length mismatch (length off by {}); scanning {} single-error candidates", self.label, delta, ui::human(total)));
+            let live = ui::live("CRC algebra scan", total);
+            let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None, pre: Some(&pre) };
+            let found = sc.run();
+            drop(live);
+            ui::debug(&format!("single scan: {} hits", found.len()));
+            *self.trials.lock().unwrap() += total as f64 * targets.len() as f64 / 4294967296.0 * 0.5;
+            let mut checked = 0;
+            for (c, ids) in found.iter() {
+                for &id in ids {
+                    checked += 1;
+                    if checked > 64 {
+                        break;
+                    }
+                    let mut ps = basep.to_vec();
+                    ps.extend(c.patches.iter().cloned());
+                    ps.extend(variants[id as usize].iter().cloned());
+                    let ps = merge_patches(&ps);
+                    if weight(&ps) - base_w > budget {
+                        continue;
+                    }
+                    if let Some(s) = self.verify(&ps) {
+                        sols.push(s);
+                    }
+                }
+            }
+            if !sols.is_empty() {
+                return sols;
+            }
+        }
+        if budget < 2 {
+            return sols;
+        }
+        let mut wins: Vec<crate::localize::Window> = flagged.iter().map(|&b| crate::localize::Window { lo: base.dec.blocks[b].start, hi: base.dec.blocks[b].end, need_delta: None, why: "symbol count", check: crate::localize::Check::None }).collect();
+        let lw = crate::localize::windows(&base, self.cfg.max_window_bits);
+        for w in &lw {
+            ui::debug(&format!("window {}..{} {:?} {}", w.lo, w.hi, w.need_delta, w.why));
+        }
+        wins.extend(lw);
+        wins.sort_by_key(|w| w.lo);
+        let mut merged: Vec<crate::localize::Window> = Vec::new();
+        for w in wins {
+            if let Some(l) = merged.last_mut() {
+                if w.lo <= l.hi {
+                    l.hi = l.hi.max(w.hi);
+                    if l.need_delta != w.need_delta {
+                        l.need_delta = None;
+                    }
+                    if l.check == crate::localize::Check::None {
+                        l.check = w.check;
+                    }
+                    continue;
+                }
+            }
+            merged.push(w);
+        }
+        if merged.is_empty() {
+            ui::say(&format!("  {}no single-error fix, and nothing points at where further errors are", self.label));
+            return sols;
+        }
+        let keep_all = |_c: &Cand| true;
+        let mut wc: Vec<Cand> = Vec::new();
+        let mut strong: Vec<(u32, Cand)> = Vec::new();
+        let wburst = self.cfg.window_burst.min(budget as u32).max(1);
+        let wburst_big = wburst.min(2);
+        let mut total = 0u64;
+        for w in &merged {
+            let wb = if w.hi - w.lo > 4096 { wburst_big } else { wburst };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: false };
+            total += scan::count_candidates(&base, &cfg);
+        }
+        ui::say(&format!("  {}{} suspect region(s); collecting {} local candidates", self.label, merged.len(), ui::human(total)));
+        let live = ui::live("window scan", total);
+        let empty = Targets::default();
+        for w in &merged {
+            let wb = if w.hi - w.lo > 4096 { wburst_big } else { wburst };
+            let cfg = ScanCfg { threads: self.cfg.threads, burst: wb, byteswap: true, max_syms: 4096, lo_bit: w.lo, hi_bit: w.hi, defer: true };
+            let nd = w.need_delta;
+            let wpre = |bi: usize, dtok: i64, dl: i64| -> bool { pre(bi, dtok, dl) && nd.map(|x| x == dl).unwrap_or(true) };
+            let sc = Scanner { base: &base, data: self.data, cfg, targets: &empty, keep: Some(&keep_all), pre: Some(&wpre) };
+            let got: Vec<Cand> = sc.run().into_iter().map(|x| x.0).collect();
+            if w.check != crate::localize::Check::None {
+                let th = self.cfg.threads.max(1);
+                let chunk = (got.len() + th - 1) / th.max(1);
+                let mut ok: Vec<(u32, &Cand)> = Vec::new();
+                if chunk > 0 {
+                    let parts: Vec<Vec<(u32, &Cand)>> = std::thread::scope(|sc| {
+                        let hs: Vec<_> = got
+                            .chunks(chunk)
+                            .map(|ch| {
+                                let base = &base;
+                                let data = self.data;
+                                let chk = w.check;
+                                sc.spawn(move || ch.iter().filter_map(|c| crate::localize::passes(chk, base, data, c).map(|s| (s, c))).collect::<Vec<_>>())
+                            })
+                            .collect();
+                        hs.into_iter().map(|h| h.join().unwrap()).collect()
+                    });
+                    for p in parts {
+                        ok.extend(p);
+                    }
+                }
+                ok.sort_by_key(|(sc, c)| (*sc, weight(&c.patches)));
+                let best = ok.first().map(|x| x.0).unwrap_or(0);
+                ui::debug(&format!("window {}..{}: {} candidates, {} pass the local check, best score {}", w.lo, w.hi, got.len(), ok.len(), best));
+                let nbest = ok.iter().filter(|x| x.0 == best).count();
+                if nbest <= 64 {
+                    for (sc, c) in ok.into_iter() {
+                        if sc == best {
+                            strong.push((sc, c.clone()));
+                        }
+                    }
+                }
+            }
+            wc.extend(got);
+        }
+        drop(live);
+        wc.sort_by_key(|c| (c.bit, c.patches.len()));
+        ui::debug(&format!("computing CRC effects for {} window candidates", wc.len()));
+        scan::fill_effects(&base, self.data, &mut wc, self.cfg.threads);
+        for (_, c) in strong.iter_mut() {
+            if let Ok(k) = wc.binary_search_by_key(&(c.bit, c.patches.len()), |x| (x.bit, x.patches.len())) {
+                if wc[k].patches == c.patches {
+                    c.e = wc[k].e;
+                }
+            }
+        }
+        ui::debug("effects done");
+        let maxw = budget;
+        ui::debug(&format!("window candidates: {}", wc.len()));
+        let need_blocks: Vec<(u64, u64)> = flagged.iter().map(|&b| (base.dec.blocks[b].start, base.dec.blocks[b].end)).collect();
+        let covers = |set: &[usize]| -> bool { need_blocks.iter().all(|&(lo, hi)| set.iter().any(|&i| wc[i].bit >= lo && wc[i].bit < hi)) };
+        let combos = multi::combos(&wc, delta, t_main, 1, maxw.min(4), 4096);
+        ui::debug(&format!("window combos: {}", combos.len()));
+        let m = wc.len() as f64;
+        *self.trials.lock().unwrap() += (m + m * m / 2.0 + if maxw >= 3 { m * m * m / 6.0 } else { 0.0 }) / 4294967296.0;
+        let mut tried = 0;
+        for set in combos.iter() {
+            if !covers(set) {
+                continue;
+            }
+            let mut ps = basep.to_vec();
+            for &i in set {
+                ps.extend(wc[i].patches.iter().cloned());
+            }
+            let ps = merge_patches(&ps);
+            if weight(&ps) - base_w > budget {
+                continue;
+            }
+            tried += 1;
+            if tried > 64 {
+                break;
+            }
+            if let Some(s) = self.verify(&ps) {
+                sols.push(s);
+                if sols.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        if !sols.is_empty() {
+            return sols;
+        }
+        strong.sort_by_key(|(sc, c)| (*sc, weight(&c.patches), c.bit));
+        strong.truncate(24);
+        if *self.inv.lock().unwrap() && !strong.is_empty() {
+            let th = self.cfg.threads.max(1);
+            let ranked: Vec<(u32, Cand)> = std::thread::scope(|sc| {
+                let chunk = (strong.len() + th - 1) / th;
+                let hs: Vec<_> = strong
+                    .chunks(chunk)
+                    .map(|ch| {
+                        sc.spawn(move || {
+                            ch.iter()
+                                .map(|(_, c)| {
+                                    let mut ps = basep.to_vec();
+                                    ps.extend(c.patches.iter().cloned());
+                                    let ps = merge_patches(&ps);
+                                    let d2 = decode(self.data, 0, &ps, &DecodeOpts { record: true, max_out: self.cfg.max_out });
+                                    let bad = if d2.err.is_some() { u32::MAX } else { crate::localize::dec_stats(&d2).1 as u32 };
+                                    (bad, c.clone())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            });
+            strong = ranked;
+            strong.sort_by_key(|(sc, c)| (*sc, weight(&c.patches), c.bit));
+        }
+        let nstrong = strong.len();
+        ui::debug(&format!("{} strong candidates", nstrong));
+        for (sc, c) in strong.iter().take(16) {
+            ui::debug(&format!("  strong score {} bit {} delta {} dtok {} patches {:?}", sc, c.bit, c.delta, c.dtok, c.patches));
+        }
+        for (_, c) in strong.into_iter().take(if depth_hint(basep) == 0 { 12 } else { 3 }) {
+            let w = weight(&c.patches);
+            if w >= budget {
+                continue;
+            }
+            if self.recursions.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40 {
+                break;
+            }
+            let mut ps = basep.to_vec();
+            ps.extend(c.patches.iter().cloned());
+            let ps = merge_patches(&ps);
+            ui::say(&format!("  {}local check passes for a fix near byte {}; re-analysing with it applied", self.label, c.bit / 8));
+            let d2 = decode(self.data, 0, &ps, &DecodeOpts { record: true, max_out: self.cfg.max_out });
+            if d2.err.is_some() {
+                continue;
+            }
+            let s2 = self.search(&ps, d2, budget - w, 1);
+            sols.extend(s2);
+            if !sols.is_empty() {
+                return sols;
+            }
+        }
+        let _ = nstrong;
+        let mut targets = Targets::default();
+        let mut plan: Vec<usize> = Vec::new();
+        if wc.len() <= 20000 {
+            for (i, c) in wc.iter().enumerate() {
+                let w = weight(&c.patches);
+                if w >= budget {
+                    continue;
+                }
+                let dg = delta - c.delta;
+                let id = plan.len() as u32;
+                plan.push(i);
+                let e_after = t_main ^ crc::mul(c.e, crc::x8n(dg));
+                let last_bit = crate::inflate::patch_max_bit(&c.patches) + 1;
+                targets.add(dg, e_after, last_bit + 1, u64::MAX, id);
+                let e_before = crc::mul(t_main ^ c.e, crc::x8n(-c.delta));
+                targets.add(dg, e_before, 0, c.bit, id);
             }
         }
         if targets.is_empty() {
             return sols;
         }
-        if delta != 0 {
-            base.build_x(delta);
-            ui::debug("x built");
+        if !need_blocks.is_empty() && need_blocks.len() > 1 {
+            return sols;
         }
-        let cfg = ScanCfg { threads: self.cfg.threads, burst: self.cfg.burst, byteswap: true, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX };
+        let cfg = ScanCfg { threads: self.cfg.threads, burst: 1, byteswap: false, max_syms: 4096, lo_bit: 0, hi_bit: u64::MAX, defer: false };
         let total = scan::count_candidates(&base, &cfg);
-        ui::say(&format!("  {}stream decodes but CRC/length mismatch (length off by {}); scanning {} single-error candidates", self.label, delta, ui::human(total)));
-        let live = ui::live("CRC algebra scan", total);
-        let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None };
-        ui::debug("scan start");
+        ui::say(&format!("  {}trying {} local candidates against one more error anywhere ({} positions)", self.label, plan.len(), ui::human(total)));
+        let live = ui::live("pair scan", total);
+        let sc = Scanner { base: &base, data: self.data, cfg, targets: &targets, keep: None, pre: Some(&pre) };
         let found = sc.run();
-        ui::debug(&format!("scan done, {} hits", found.len()));
         drop(live);
-        let t = total as f64 * (targets.len() as f64) / 4294967296.0 * 0.5;
-        *self.trials.lock().unwrap() += t;
-        let mut checked = 0;
-        for (c, ids) in found.iter() {
+        *self.trials.lock().unwrap() += total as f64 * targets.len() as f64 / 4294967296.0 * 0.5;
+        let mut tried = 0;
+        for (g, ids) in found.iter() {
             for &id in ids {
-                checked += 1;
-                if checked > 256 {
-                    break;
-                }
+                let c = &wc[plan[id as usize]];
                 let mut ps = basep.to_vec();
                 ps.extend(c.patches.iter().cloned());
-                ps.extend(variants[id as usize].iter().cloned());
+                ps.extend(g.patches.iter().cloned());
                 let ps = merge_patches(&ps);
                 if weight(&ps) - base_w > budget {
                     continue;
+                }
+                let set = [plan[id as usize]];
+                let _ = covers(&set);
+                tried += 1;
+                if tried > 64 {
+                    break;
                 }
                 if let Some(s) = self.verify(&ps) {
                     sols.push(s);
                 }
             }
-        }
-        let _ = Cand::clone;
-        if !sols.is_empty() {
-            ui::say(&format!("  {}{} verified fix(es) found", self.label, sols.len()));
         }
         sols
     }

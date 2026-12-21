@@ -474,13 +474,14 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
         return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::TooLarge }) };
     }
     let rec = opts.record;
+    let mut cnt: usize = 0;
     loop {
         let bstart = pos;
         let (last, hdr) = match parse_header(&r, pos) {
             Ok(x) => x,
             Err(e) => return Decoded { out, toks, blocks, end_bit: pos, err: Some(e) },
         };
-        let tok_start = toks.len() as u32;
+        let tok_start = cnt as u32;
         let out_start = out.len() as u64;
         match hdr {
             Header::Stored { len, data_start } => {
@@ -490,8 +491,11 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                 }
                 let b = (data_start >> 3) as usize;
                 let n = len as usize;
-                if rec && n > 0 {
-                    toks.push(data_start, out.len(), (KIND_RAW << 30) | len);
+                if n > 0 {
+                    cnt += 1;
+                    if rec {
+                        toks.push(data_start, out.len(), (KIND_RAW << 30) | len);
+                    }
                 }
                 let s = out.len();
                 out.extend_from_slice(&data[b..b + n]);
@@ -501,7 +505,7 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     }
                 }
                 pos = data_start + len as u64 * 8;
-                blocks.push(BlockInfo { start: bstart, data_start, eob: pos, end: pos, btype: 0, last, tok_start, tok_end: toks.len() as u32, out_start, out_end: out.len() as u64, lens: None });
+                blocks.push(BlockInfo { start: bstart, data_start, eob: pos, end: pos, btype: 0, last, tok_start, tok_end: cnt as u32, out_start, out_end: out.len() as u64, lens: None });
                 if out.len() > opts.max_out {
                     return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::TooLarge }) };
                 }
@@ -524,7 +528,7 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                 let bi = blocks.len() - 1;
                 loop {
                     if pos >= lim {
-                        blocks[bi].tok_end = toks.len() as u32;
+                        blocks[bi].tok_end = cnt as u32;
                         blocks[bi].out_end = out.len() as u64;
                         return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::Overrun }) };
                     }
@@ -532,12 +536,13 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     let (sym, l) = match lit.decode(w) {
                         Some(x) => x,
                         None => {
-                            blocks[bi].tok_end = toks.len() as u32;
+                            blocks[bi].tok_end = cnt as u32;
                             blocks[bi].out_end = out.len() as u64;
                             return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::BadLitLen }) };
                         }
                     };
                     if sym < 256 {
+                        cnt += 1;
                         if rec {
                             toks.push(pos, out.len(), sym as u32);
                         }
@@ -553,7 +558,7 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     }
                     let li = (sym - 257) as usize;
                     if li >= 29 {
-                        blocks[bi].tok_end = toks.len() as u32;
+                        blocks[bi].tok_end = cnt as u32;
                         blocks[bi].out_end = out.len() as u64;
                         return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::BadLitLen }) };
                     }
@@ -567,13 +572,13 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     let (ds, dl) = match dist.decode(w2) {
                         Some(x) => x,
                         None => {
-                            blocks[bi].tok_end = toks.len() as u32;
+                            blocks[bi].tok_end = cnt as u32;
                             blocks[bi].out_end = out.len() as u64;
                             return Decoded { out, toks, blocks, end_bit: tstart, err: Some(DecodeErr { bit: pos + used as u64, kind: ErrKind::BadDist }) };
                         }
                     };
                     if ds >= 30 {
-                        blocks[bi].tok_end = toks.len() as u32;
+                        blocks[bi].tok_end = cnt as u32;
                         blocks[bi].out_end = out.len() as u64;
                         return Decoded { out, toks, blocks, end_bit: tstart, err: Some(DecodeErr { bit: pos + used as u64, kind: ErrKind::BadDist }) };
                     }
@@ -583,10 +588,11 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     let d = DIST_BASE[ds as usize] as u32 + (w2 & ((1 << db) - 1)) as u32;
                     used += db;
                     if d as usize > out.len() {
-                        blocks[bi].tok_end = toks.len() as u32;
+                        blocks[bi].tok_end = cnt as u32;
                         blocks[bi].out_end = out.len() as u64;
                         return Decoded { out, toks, blocks, end_bit: tstart, err: Some(DecodeErr { bit: pos + used as u64, kind: ErrKind::DistTooFar }) };
                     }
+                    cnt += 1;
                     if rec {
                         toks.push(tstart, out.len(), (KIND_COPY << 30) | (len << 16) | d);
                     }
@@ -601,12 +607,12 @@ pub fn decode(data: &[u8], start_bit: u64, patches: &[Patch], opts: &DecodeOpts)
                     }
                     pos += used as u64;
                     if out.len() > opts.max_out {
-                        blocks[bi].tok_end = toks.len() as u32;
+                        blocks[bi].tok_end = cnt as u32;
                         blocks[bi].out_end = out.len() as u64;
                         return Decoded { out, toks, blocks, end_bit: pos, err: Some(DecodeErr { bit: pos, kind: ErrKind::TooLarge }) };
                     }
                 }
-                blocks[bi].tok_end = toks.len() as u32;
+                blocks[bi].tok_end = cnt as u32;
                 blocks[bi].out_end = out.len() as u64;
             }
         }

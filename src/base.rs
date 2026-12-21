@@ -9,6 +9,7 @@ pub struct Base {
     pub fchk: Vec<u32>,
     pub xdelta: i64,
     pub xtok: Vec<u32>,
+    pub far3: bool,
 }
 
 pub const FCHK: usize = 256;
@@ -66,7 +67,9 @@ impl Base {
             }
         }
         let fraw = crc::update_raw(f, &dec.out[last..]);
-        Base { dec, acc, n, fraw, fchk, xdelta: 0, xtok: Vec::new() }
+        let mut b = Base { dec, acc, n, fraw, fchk, xdelta: 0, xtok: Vec::new(), far3: false };
+        b.far3 = crate::localize::uses_too_far(&b);
+        b
     }
 
     pub fn ntok(&self) -> usize {
@@ -208,6 +211,10 @@ impl Base {
     }
 
     pub fn effect(&self, t: usize, j: usize, region: &[u8], wb: Option<u32>, scratch_a: &mut Vec<u32>) -> (i64, u32) {
+        self.effect_x(t, j, region, wb, None, scratch_a)
+    }
+
+    pub fn effect_x(&self, t: usize, j: usize, region: &[u8], wb: Option<u32>, xo: Option<u32>, scratch_a: &mut Vec<u32>) -> (i64, u32) {
         let a = self.tok_out(t) as usize;
         let b = self.tok_out(j) as usize;
         let lold = b - a;
@@ -239,7 +246,10 @@ impl Base {
             bracket = crc::mul(fa, crc::x8n(lnew as i64) ^ crc::x8n(lold as i64)) ^ fnew ^ fold;
         }
         let mut e = crc::mul(bracket, wb);
-        e ^= self.cross_edges(j, delta);
+        e ^= match xo {
+            Some(x) => x,
+            None => self.cross_edges(j, delta),
+        };
         let rmin = (a as i64 - delta).max(0) as usize;
         if rmin < b {
             let cnt = b - rmin;
@@ -293,5 +303,75 @@ impl Base {
             }
         }
         (delta, e)
+    }
+
+    pub fn x_range(&self, delta: i64, j_lo: usize, j_hi: usize) -> Vec<u32> {
+        let toks = &self.dec.toks;
+        let nt = toks.len();
+        let j_hi = j_hi.min(nt);
+        let mut res = Vec::with_capacity(j_hi - j_lo + 1);
+        if delta == 0 {
+            res.resize(j_hi - j_lo + 1, 0);
+            return res;
+        }
+        if delta == self.xdelta && !self.xtok.is_empty() {
+            return self.xtok[j_lo..=j_hi].to_vec();
+        }
+        let b0 = self.tok_out(j_lo) as usize;
+        let b1 = self.tok_out(j_hi) as usize;
+        let out = &self.dec.out;
+        let n = self.n as usize;
+        let f = |c: usize, s: usize| -> u32 {
+            let si = s as i64 + delta;
+            let nv = if si < 0 || si as usize >= n { 0 } else { out[si as usize] };
+            let dv = nv ^ out[s];
+            if dv == 0 {
+                0
+            } else {
+                crc::mul(crc::byte_effect(dv), self.acc[c])
+            }
+        };
+        let mut childf = vec![0u32; b1 - b0 + 1];
+        let mut i = j_lo;
+        while i < nt {
+            let q = toks.out[i] as usize;
+            if q > b1 + 32768 + 258 {
+                break;
+            }
+            let v = toks.val[i];
+            if tok_kind(v) == KIND_COPY {
+                let l = copy_len(v) as usize;
+                let d = copy_dist(v) as usize;
+                for k in 0..l {
+                    let c = q + k;
+                    let s = c - d;
+                    if s >= b0 && s < b1 {
+                        childf[s - b0] ^= f(c, s);
+                    }
+                }
+            }
+            i += 1;
+        }
+        let mut x = self.cross_edges(j_lo, delta);
+        res.push(x);
+        for i in j_lo..j_hi {
+            let v = toks.val[i];
+            let q = toks.out[i] as usize;
+            let l = toks.tok_len(i) as usize;
+            if tok_kind(v) == KIND_COPY {
+                let d = copy_dist(v) as usize;
+                for k in 0..l {
+                    let c = q + k;
+                    x ^= f(c, c - d);
+                    x ^= childf[c - b0];
+                }
+            } else {
+                for k in 0..l {
+                    x ^= childf[q + k - b0];
+                }
+            }
+            res.push(x);
+        }
+        res
     }
 }
